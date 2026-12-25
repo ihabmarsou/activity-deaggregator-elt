@@ -1,0 +1,52 @@
+version: 2
+
+models:
+  - name: stg_s3__ingested_files
+    description: "Vue 1:1 sur le registre raw.ingested_files avec extraction des métadonnées de fichier."
+    columns:
+      - name: ingested_file_id
+        description: "Identifiant unique du fichier ingéré (MD5 source_uri | source_etag)."
+        data_tests: [not_null, unique]
+      - name: source_uri
+        data_tests: [not_null]
+      - name: source_etag
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['loaded', 'empty', 'rejected', 'legacy', 'adopted']
+      - name: _loaded_at
+        data_tests: [not_null]
+
+  - name: stg_s3__activity_exports
+    description: >
+      Vue 1:1 sur raw.s3_activity_exports : nettoyage, typage sûr, calcul de window_start_date
+      et qualification des anomalies ligne par ligne avant la couche intermediate.
+    columns:
+      - name: raw_row_id
+        description: "Identifiant technique de la ligne brute."
+        data_tests: [not_null, unique]
+      - name: source_uri
+        data_tests: [not_null]
+      - name: source_etag
+        data_tests: [not_null]
+      - name: window_days
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [7, 15, 30]
+      - name: window_end_date
+        data_tests: [not_null]
+      - name: window_start_date
+        data_tests: [not_null]
+      - name: is_valid_row
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+      - name: _loaded_at
+        data_tests: [not_null]

@@ -1,0 +1,94 @@
+version: 2
+
+models:
+  - name: dim_calendar
+    description: "Dimension calendrier officielle pour la BI (jours ouvrés français et saisons)."
+    columns:
+      - name: calendar_date
+        description: "Date calendaire (clé primaire)."
+        data_tests: [not_null, unique]
+      - name: day_of_month
+        data_tests: [not_null]
+      - name: month_number
+        data_tests: [not_null]
+      - name: year_number
+        data_tests: [not_null]
+      - name: season_name
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Spring', 'Summer', 'Autumn', 'Winter']
+      - name: is_working_day
+        description: "TRUE hors week-ends et jours fériés français."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+
+  - name: dim_users
+    description: "Référentiel des utilisateurs observés et de leur période couverte."
+    columns:
+      - name: user_id
+        description: "Identifiant unique de l'utilisateur."
+        data_tests: [not_null, unique]
+      - name: first_seen_date
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_calendar')
+                field: calendar_date
+      - name: last_seen_date
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_calendar')
+                field: calendar_date
+      - name: observation_count
+        data_tests: [not_null]
+
+  - name: fct_daily_user_activity
+    description: >
+      Table de faits incrémentale exposant l'activité journalière entière reconstruite par
+      utilisateur, prête pour la BI.
+    columns:
+      - name: daily_activity_id
+        description: "Clé primaire substitutive MD5(user_id | activity_date)."
+        data_tests: [not_null, unique]
+      - name: user_id
+        description: "Clé étrangère vers dim_users."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_users')
+                field: user_id
+      - name: activity_date
+        description: "Clé étrangère vers dim_calendar."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_calendar')
+                field: calendar_date
+      - name: estimated_activity
+        description: "Nombre entier estimé de requêtes quotidiennes (>= 0, 0 les jours non ouvrés)."
+        data_tests: [not_null]
+      - name: is_stable
+        description: "TRUE si le jour dépasse l'horizon d'ancrage souple."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+      - name: is_working_day
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+      - name: updated_at
+        data_tests: [not_null]

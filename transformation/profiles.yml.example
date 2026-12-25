@@ -1,0 +1,38 @@
+# Copier ce fichier en transformation/profiles.yml (ignoré par Git).
+# Tous les paramètres sensibles proviennent des variables d'environnement (.env).
+
+daily_activity_dwh:
+  target: "{{ env_var('DBT_TARGET', 'dev') }}"
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('PGHOST') }}"
+      user: "{{ env_var('PGUSER') }}"
+      password: "{{ env_var('PGPASSWORD') }}"
+      port: "{{ env_var('PGPORT', '5432') | as_number }}"
+      dbname: "{{ env_var('PGDATABASE') }}"
+      schema: "{{ env_var('DBT_DEV_SCHEMA', 'dbt_dev') }}"
+      sslmode: "{{ env_var('PGSSLMODE', 'require') }}"
+      threads: 4
+
+    ci:
+      type: postgres
+      host: "{{ env_var('PGHOST', 'localhost') }}"
+      user: "{{ env_var('PGUSER', 'postgres') }}"
+      password: "{{ env_var('PGPASSWORD', 'postgres') }}"
+      port: "{{ env_var('PGPORT', '5432') | as_number }}"
+      dbname: "{{ env_var('PGDATABASE', 'postgres') }}"
+      schema: "{{ env_var('DBT_CI_SCHEMA', 'dbt_ci') }}"
+      sslmode: "{{ env_var('PGSSLMODE', 'disable') }}"
+      threads: 4
+
+    prod:
+      type: postgres
+      host: "{{ env_var('PGHOST') }}"
+      user: "{{ env_var('PGUSER') }}"
+      password: "{{ env_var('PGPASSWORD') }}"
+      port: "{{ env_var('PGPORT', '5432') | as_number }}"
+      dbname: "{{ env_var('PGDATABASE') }}"
+      schema: marts
+      sslmode: "{{ env_var('PGSSLMODE', 'require') }}"
+      threads: 4

@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-quality-and-tests:
+    name: Python Lint & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Run unit tests (no network, no DB)
+        run: uv run pytest -m "not integration"
+
+  sql-lint-and-dbt-slim-ci:
+    name: SQLFluff & dbt Slim CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      AWS_REGION: eu-west-3
+      S3_BUCKET_NAME: ci-dummy-bucket
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
+      PGSSLMODE: disable
+      DBT_TARGET: ci
+      DBT_CI_SCHEMA: dbt_ci_pr_${{ github.event.pull_request.number || github.run_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Prepare dbt profile from example
+        run: cp transformation/profiles.yml.example transformation/profiles.yml
+
+      - name: Install dbt packages
+        working-directory: transformation
+        run: uv run dbt deps --profiles-dir .
+
+      - name: SQLFluff lint (PostgreSQL + dbt templater)
+        run: uv run sqlfluff lint transformation/models transformation/tests
+
+      - name: Initialize raw landing tables in CI database
+        run: uv run elt-ingest init-raw
+
+      - name: Download production dbt manifest (Slim CI state)
+        id: fetch-manifest
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: dbt-prod-manifest
+          path: transformation/prod_state
+        # TODO: En production multi-workflows, télécharger manifest.json depuis S3/GCS
+        # (ex: aws s3 cp s3://$ARTIFACTS_BUCKET/dbt/prod/manifest.json transformation/prod_state/).
+
+      - name: Run dbt Slim CI (state:modified+ --defer) or full CI build
+        working-directory: transformation
+        run: |
+          uv run dbt seed --profiles-dir . --target ci
+          if [ -f "prod_state/manifest.json" ]; then
+            echo "Manifest prod détecté : exécution dbt Slim CI"
+            uv run dbt build --profiles-dir . --target ci \
+              --select "state:modified+" --defer --state ./prod_state
+          else
+            echo "Aucun manifest prod disponible : exécution dbt build complet en schéma CI"
+            uv run dbt build --profiles-dir . --target ci
+          fi
+
+      - name: Cleanup ephemeral CI schemas
+        if: always()
+        run: |
+          uv run python -c "
+          import os, psycopg
+          with psycopg.connect(os.environ['DATABASE_URL'], autocommit=True) as conn:
+              conn.execute('DROP SCHEMA IF EXISTS raw, staging, intermediate, marts CASCADE')
+          "

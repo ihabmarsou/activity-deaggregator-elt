@@ -1,0 +1,41 @@
+name: "daily_activity_dwh"
+version: "1.0.0"
+config-version: 2
+
+profile: "daily_activity_dwh"
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+vars:
+  # Tolérance maximale autorisée entre la somme reconstruite et le total observé.
+  # Surchargée par --vars '{"audit_tolerance": ...}' selon AUDIT_TOLERANCE.
+  audit_tolerance: 2
+
+seeds:
+  daily_activity_dwh:
+    +schema: raw
+
+snapshots:
+  daily_activity_dwh:
+    +target_schema: intermediate
+
+models:
+  daily_activity_dwh:
+    staging:
+      +materialized: view
+      +schema: staging
+    intermediate:
+      +materialized: view
+      +schema: intermediate
+    marts:
+      +materialized: table
+      +schema: marts

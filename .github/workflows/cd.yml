@@ -1,0 +1,94 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+jobs:
+  build-orchestration-image:
+    name: Build Orchestration Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (orchestration/Dockerfile)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: orchestration/Dockerfile
+          push: false
+          tags: daily-activity-elt:${{ github.sha }}
+          # TODO: Passer push: true après connexion au registre cible (GHCR / AWS ECR / GCP AR)
+
+      - name: Deploy Airflow DAGs
+        run: |
+          echo "TODO: Synchroniser orchestration/dags/ vers l'environnement Airflow (S3/GCS/git-sync)."
+
+  deploy-dbt-production:
+    name: Deploy dbt Production & Docs
+    runs-on: ubuntu-latest
+    needs: build-orchestration-image
+    timeout-minutes: 20
+
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      PGHOST: ${{ secrets.PGHOST }}
+      PGPORT: ${{ secrets.PGPORT || '5432' }}
+      PGUSER: ${{ secrets.PGUSER }}
+      PGPASSWORD: ${{ secrets.PGPASSWORD }}
+      PGDATABASE: ${{ secrets.PGDATABASE }}
+      PGSSLMODE: ${{ secrets.PGSSLMODE || 'require' }}
+      DBT_TARGET: prod
+      AUDIT_TOLERANCE: ${{ vars.AUDIT_TOLERANCE || '2' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (production uniquement)
+        run: uv sync --no-dev
+
+      - name: Prepare dbt profile from example
+        run: cp transformation/profiles.yml.example transformation/profiles.yml
+
+      - name: Deploy dbt seeds, models, snapshots and docs
+        working-directory: transformation
+        run: |
+          if [ -z "${PGHOST}" ] && [ -z "${DATABASE_URL}" ]; then
+            echo "TODO: Configurer les secrets PGHOST/PGUSER/PGPASSWORD/PGDATABASE en production."
+            exit 0
+          fi
+          uv run dbt deps --profiles-dir .
+          uv run dbt seed --profiles-dir . --target prod
+          uv run dbt build --profiles-dir . --target prod --vars "{\"audit_tolerance\": ${AUDIT_TOLERANCE}}"
+          uv run dbt docs generate --profiles-dir . --target prod
+
+      - name: Upload production manifest for Slim CI
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbt-prod-manifest
+          path: |
+            transformation/target/manifest.json
+            transformation/target/catalog.json
+          if-no-files-found: ignore

@@ -1,0 +1,69 @@
+version: 2
+
+models:
+  - name: int_activity_exports_rejected
+    description: >
+      Quarantaine SQL regroupant les fichiers illisibles et les lignes CSV invalides avec la
+      raison explicite du rejet.
+    columns:
+      - name: rejection_id
+        data_tests: [not_null, unique]
+      - name: source_uri
+        data_tests: [not_null]
+      - name: rejection_reason
+        data_tests: [not_null]
+      - name: rejected_at
+        data_tests: [not_null]
+
+  - name: int_window_observations_deduplicated
+    description: >
+      Observations de fenêtres glissantes nettoyées et dédoublonnées par clé métier
+      (user_id, window_end, window_days) : le chargement le plus récent l'emporte.
+    columns:
+      - name: observation_id
+        description: "Clé déterministe MD5(user_id | window_start | window_end)."
+        data_tests: [not_null, unique]
+      - name: user_id
+        data_tests: [not_null]
+      - name: window_days
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [7, 15, 30]
+      - name: window_start
+        data_tests: [not_null]
+      - name: window_end
+        data_tests: [not_null]
+      - name: observed_total
+        data_tests: [not_null]
+      - name: _loaded_at
+        data_tests: [not_null]
+
+  - name: int_calendar_days
+    description: "Calendrier continu avec identification des jours ouvrés français et des saisons."
+    columns:
+      - name: calendar_date
+        data_tests: [not_null, unique]
+      - name: season_name
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Spring', 'Summer', 'Autumn', 'Winter']
+      - name: is_working_day
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+
+  - name: int_users_observed_spans
+    description: "Plage temporelle observée (first_seen_date .. last_seen_date) par utilisateur."
+    columns:
+      - name: user_id
+        data_tests: [not_null, unique]
+      - name: first_seen_date
+        data_tests: [not_null]
+      - name: last_seen_date
+        data_tests: [not_null]

@@ -1,0 +1,22 @@
+# Configuration déclarative des sources ingérées par la brique Python.
+version: 1
+
+sources:
+  s3_activity_exports:
+    description: "Exports CSV d'activité utilisateur sur fenêtres glissantes (7, 15, 30 jours)."
+    bucket_env: "S3_BUCKET_NAME"
+    prefix_env: "S3_PREFIX"
+    default_prefix: "raw/"
+    file_pattern: "^csv_(7|15|30)_(\\d{4}-\\d{2}-\\d{2})\\.csv$"
+    encoding: "utf-8"
+    schedule_cron: "0 6 * * 1-5"
+    target_schema: "raw"
+    target_table: "s3_activity_exports"
+    registry_table: "ingested_files"
+    required_columns:
+      - "user_id"
+      - "prompt_count"
+    retry:
+      max_attempts: 3
+      base_delay_seconds: 1.0
+      backoff_factor: 2.0

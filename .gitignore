@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+wheels/
+*.egg-info/
+.venv/
+
+# Environnements et secrets
+.env
+.env.*
+!.env.example
+transformation/profiles.yml
+
+# Caches d'outils
+.ruff_cache/
+.pytest_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# Données locales (fixtures et seeds versionnés conservés)
+*.csv
+!transformation/seeds/*.csv
+!ingestion/tests/fixtures/*.csv
+*.zip
+
+# dbt
+transformation/target/
+transformation/logs/
+transformation/dbt_packages/
+transformation/.user.yml
+logs/
+
+# Éditeurs / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
