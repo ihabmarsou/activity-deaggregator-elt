@@ -77,7 +77,7 @@ exclude_rules = ["LT05", "ST06"]
 [tool.sqlfluff.templater.dbt]
 project_dir = "transformation"
 profiles_dir = "transformation"
-profile = "daily_activity_dwh"
+profile = "activity_deaggregator_dwh"
 target = "ci"
 
 [tool.sqlfluff.indentation]

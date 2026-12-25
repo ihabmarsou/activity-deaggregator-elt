@@ -1,4 +1,4 @@
-"""DAG Airflow quotidien de la plateforme ELT Daily Activity.
+"""DAG Airflow quotidien de la plateforme ELT activity-deaggregator-elt.
 
 Chaîne d'exécution :
 1. ``init_raw_tables`` : initialisation idempotente du schéma ``raw`` ;
@@ -105,7 +105,7 @@ DEFAULT_ARGS = {
     catchup=False,
     max_active_runs=1,
     default_args=DEFAULT_ARGS,
-    tags=["elt", "daily-activity", "dbt", "solver"],
+    tags=["elt", "activity-deaggregator", "dbt", "solver"],
 )
 def elt_daily_activity_pipeline():
     """Définition du workflow ELT de bout en bout."""

@@ -1,8 +1,8 @@
-name: "daily_activity_dwh"
+name: "activity_deaggregator_dwh"
 version: "1.0.0"
 config-version: 2
 
-profile: "daily_activity_dwh"
+profile: "activity_deaggregator_dwh"
 
 model-paths: ["models"]
 analysis-paths: ["analyses"]
@@ -21,15 +21,15 @@ vars:
   audit_tolerance: 2
 
 seeds:
-  daily_activity_dwh:
+  activity_deaggregator_dwh:
     +schema: raw
 
 snapshots:
-  daily_activity_dwh:
+  activity_deaggregator_dwh:
     +target_schema: intermediate
 
 models:
-  daily_activity_dwh:
+  activity_deaggregator_dwh:
     staging:
       +materialized: view
       +schema: staging

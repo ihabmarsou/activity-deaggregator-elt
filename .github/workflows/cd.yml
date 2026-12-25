@@ -32,7 +32,7 @@ jobs:
           context: .
           file: orchestration/Dockerfile
           push: false
-          tags: daily-activity-elt:${{ github.sha }}
+          tags: activity-deaggregator-elt:${{ github.sha }}
           # TODO: Passer push: true après connexion au registre cible (GHCR / AWS ECR / GCP AR)
 
       - name: Deploy Airflow DAGs
