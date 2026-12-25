@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: stg_calendar__days
+    description: "Vue 1:1 sur raw.calendar formatant les dates et jours fériés français."
+    columns:
+      - name: calendar_date
+        description: "Date calendaire (clé primaire)."
+        data_tests: [not_null, unique]
+      - name: day_of_month
+        data_tests: [not_null]
+      - name: month_number
+        data_tests: [not_null]
+      - name: year_number
+        data_tests: [not_null]
+      - name: is_public_holiday
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [true, false]
+      - name: _loaded_at
+        data_tests: [not_null]

@@ -103,11 +103,14 @@ class _FakeCursor:
 
 
 class FakeRawPostgres:
-    """Simulation en mémoire des tables ``raw.ingested_files`` et ``raw.s3_activity_exports``."""
+    """Simulation en mémoire des tables ``raw.ops_ingested_files``, ``raw.s3_activity_exports``
+    et ``raw.calendar``.
+    """
 
     def __init__(self) -> None:
-        self.ingested_files: dict[tuple[str, str], dict] = {}
+        self.ops_ingested_files: dict[tuple[str, str], dict] = {}
         self.raw_exports: list[dict] = []
+        self.calendar: dict[object, tuple[bool, str | None]] = {}
 
     def transaction(self) -> _FakeTransaction:
         return _FakeTransaction(self)
@@ -118,16 +121,16 @@ class FakeRawPostgres:
     def execute(self, sql: str, params=None) -> _FakeCursor:
         normalized = " ".join(sql.split()).upper()
 
-        if normalized.startswith("SELECT SOURCE_URI, SOURCE_ETAG FROM RAW.INGESTED_FILES"):
-            rows = [(k[0], k[1]) for k in self.ingested_files]
+        if normalized.startswith("SELECT SOURCE_URI, SOURCE_ETAG FROM RAW.OPS_INGESTED_FILES"):
+            rows = [(k[0], k[1]) for k in self.ops_ingested_files]
             return _FakeCursor(self, rows)
 
-        if "INSERT INTO RAW.INGESTED_FILES" in normalized:
+        if "INSERT INTO RAW.OPS_INGESTED_FILES" in normalized:
             if "STATUS = 'ADOPTED'" in normalized or "'ADOPTED'" in normalized:
                 source_uri, source_etag, file_name = params
                 key = (source_uri, source_etag)
-                if key not in self.ingested_files:
-                    self.ingested_files[key] = {
+                if key not in self.ops_ingested_files:
+                    self.ops_ingested_files[key] = {
                         "source_uri": source_uri,
                         "source_etag": source_etag,
                         "status": "adopted",
@@ -142,9 +145,9 @@ class FakeRawPostgres:
                 params
             )
             key = (source_uri, source_etag)
-            if key in self.ingested_files:
+            if key in self.ops_ingested_files:
                 return _FakeCursor(self, [])
-            self.ingested_files[key] = {
+            self.ops_ingested_files[key] = {
                 "source_uri": source_uri,
                 "source_etag": source_etag,
                 "status": status,
@@ -154,6 +157,11 @@ class FakeRawPostgres:
                 "error_reason": error_reason,
             }
             return _FakeCursor(self, [(1,)])
+
+        if "INSERT INTO RAW.CALENDAR" in normalized:
+            calendar_date, is_public_holiday, holiday_name = params
+            self.calendar[calendar_date] = (bool(is_public_holiday), holiday_name)
+            return _FakeCursor(self, [])
 
         if "INSERT INTO RAW.S3_ACTIVITY_EXPORTS" in normalized:
             (

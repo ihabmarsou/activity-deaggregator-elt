@@ -1,8 +1,8 @@
 version: 2
 
 models:
-  - name: stg_s3__ingested_files
-    description: "Vue 1:1 sur le registre raw.ingested_files avec extraction des métadonnées de fichier."
+  - name: ops_stg_s3__ingested_files
+    description: "Vue technique (ops_) 1:1 sur raw.ops_ingested_files avec extraction des métadonnées de fichier."
     columns:
       - name: ingested_file_id
         description: "Identifiant unique du fichier ingéré (MD5 source_uri | source_etag)."

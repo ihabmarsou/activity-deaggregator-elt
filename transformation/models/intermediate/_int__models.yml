@@ -1,10 +1,10 @@
 version: 2
 
 models:
-  - name: int_activity_exports_rejected
+  - name: err_int_activity_exports_rejected
     description: >
-      Quarantaine SQL regroupant les fichiers illisibles et les lignes CSV invalides avec la
-      raison explicite du rejet.
+      Quarantaine SQL (err_) regroupant les fichiers illisibles et les lignes CSV invalides avec
+      la raison explicite du rejet.
     columns:
       - name: rejection_id
         data_tests: [not_null, unique]
@@ -57,13 +57,3 @@ models:
           - accepted_values:
               arguments:
                 values: [true, false]
-
-  - name: int_users_observed_spans
-    description: "Plage temporelle observée (first_seen_date .. last_seen_date) par utilisateur."
-    columns:
-      - name: user_id
-        data_tests: [not_null, unique]
-      - name: first_seen_date
-        data_tests: [not_null]
-      - name: last_seen_date
-        data_tests: [not_null]

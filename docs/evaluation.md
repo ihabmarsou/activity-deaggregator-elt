@@ -12,7 +12,7 @@ On note :
 * $y \in \mathbb{N}^M$ le vecteur des totaux observés (`observed_total` dans `intermediate.int_window_observations_deduplicated`).
 * $A \in \{0, 1\}^{M \times T}$ la matrice d'incidence creuse (`scipy.sparse.csr_matrix`) telle que :
   $$A_{m, i} = \begin{cases} 1 & \text{si le jour } i \in [\text{window\_start}_m, \, \text{window\_end}_m] \\ 0 & \text{sinon} \end{cases}$$
-* $\mathcal{W} \subseteq \{1, \dots, T\}$ l'ensemble des **jours ouvrés français** (hors week-ends et jours fériés du seed [fr_public_holidays.csv](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/transformation/seeds/fr_public_holidays.csv)).
+* $\mathcal{W} \subseteq \{1, \dots, T\}$ l'ensemble des **jours ouvrés français** (hors week-ends et jours fériés de `raw.calendar` générés par `holidays`).
 
 La contrainte métier impose une activité strictement nulle les jours non ouvrés :
 $$z_i = 0 \quad \forall i \notin \mathcal{W}, \qquad z_i \in \mathbb{N} \quad \forall i \in \mathcal{W}$$
@@ -54,7 +54,7 @@ z_i &= 0 && \forall i \notin \mathcal{W}
 \end{aligned}$$
 
 * **Mécanisme de repli (`FALLBACK`)** : si le solveur MILP n'aboutit pas à l'optimalité, un arrondi entier au plus proche `np.rint(x_cont)` est appliqué sur les jours ouvrés et journalisé (`milp_fallbacks`).
-* **Audit pré-publication Write-Audit-Publish (WAP)** : avant le commit PostgreSQL dans `raw.solver_daily_reconstructions`, [audit.py](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/transformation/solver/audit.py) vérifie dans la **même transaction** qu'aucune fenêtre ne s'écarte de plus de `AUDIT_TOLERANCE` (2 par défaut) et qu'aucun jour non ouvré n'a d'activité non nulle. En cas de contradiction dans les données sources, un rollback complet protège `marts.*`.
+* **Audit pré-publication Write-Audit-Publish (WAP)** : avant le commit PostgreSQL dans `solver.daily_reconstructions`, [audit.py](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/transformation/solver/audit.py) vérifie dans la **même transaction** qu'aucune fenêtre ne s'écarte de plus de `AUDIT_TOLERANCE` (2 par défaut) et qu'aucun jour non ouvré n'a d'activité non nulle. En cas de contradiction dans les données sources, un rollback complet protège `marts.*`.
 
 ---
 

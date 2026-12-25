@@ -1,7 +1,7 @@
 """Audit pré-publication (Write-Audit-Publish).
 
 Ces contrôles s'exécutent dans la même transaction PostgreSQL que l'écriture dans
-``raw.solver_daily_reconstructions`` : toute anomalie lève
+``solver.daily_reconstructions`` : toute anomalie lève
 :class:`ReconstructionInconsistencyError`, déclenchant un rollback complet.
 """
 
@@ -19,7 +19,7 @@ SELECT
     COALESCE(SUM(s.estimated_activity), 0) AS reconstructed_total,
     COUNT(*) OVER () AS n_violations
 FROM intermediate.int_window_observations_deduplicated AS w
-LEFT JOIN raw.solver_daily_reconstructions AS s
+LEFT JOIN solver.daily_reconstructions AS s
     ON s.user_id = w.user_id
    AND s.activity_date BETWEEN w.window_start AND w.window_end
 GROUP BY w.observation_id, w.user_id, w.window_start, w.window_end, w.observed_total
@@ -30,7 +30,7 @@ LIMIT 5
 
 _NON_WORKING_SQL = """
 SELECT COUNT(*)
-FROM raw.solver_daily_reconstructions AS s
+FROM solver.daily_reconstructions AS s
 JOIN intermediate.int_calendar_days AS c
     ON c.calendar_date = s.activity_date
 WHERE NOT c.is_working_day

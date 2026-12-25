@@ -115,7 +115,7 @@ class FakeSolverConn:
             )
             return _Cursor(self, [(count,)])
 
-        if "FROM RAW.SOLVER_DAILY_RECONSTRUCTIONS" in norm and "SELECT USER_ID" in norm:
+        if "FROM SOLVER.DAILY_RECONSTRUCTIONS" in norm and "SELECT USER_ID" in norm:
             start, end = params
             rows = [
                 (uid, d, val, stable)
@@ -124,7 +124,7 @@ class FakeSolverConn:
             ]
             return _Cursor(self, rows)
 
-        if "INSERT INTO RAW.SOLVER_DAILY_RECONSTRUCTIONS" in norm:
+        if "INSERT INTO SOLVER.DAILY_RECONSTRUCTIONS" in norm:
             uid, d, val, cont, stable = params
             self.reconstructions[(uid, d)] = (int(val), float(cont), bool(stable))
             return _Cursor(self, [])

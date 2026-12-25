@@ -10,8 +10,8 @@ sources:
       warn_after: {count: 36, period: hour}
       error_after: {count: 72, period: hour}
     tables:
-      - name: ingested_files
-        description: "Registre d'idempotence S3 identifié par (source_uri, source_etag)."
+      - name: ops_ingested_files
+        description: "Registre technique (ops_) d'idempotence S3 identifié par (source_uri, source_etag)."
         columns:
           - name: source_uri
             data_tests: [not_null]
@@ -38,9 +38,23 @@ sources:
           - name: _loaded_at
             data_tests: [not_null]
 
-      - name: solver_daily_reconstructions
-        description: "Sortie validée (Write-Audit-Publish) du solveur mathématique QP/MILP."
+      - name: calendar
+        description: "Calendrier continu et jours fériés français alimentés par Python (2024-01-01 -> 31/12 année courante)."
         freshness: null
+        columns:
+          - name: calendar_date
+            data_tests: [not_null, unique]
+          - name: is_public_holiday
+            data_tests: [not_null]
+          - name: _loaded_at
+            data_tests: [not_null]
+
+  - name: solver
+    schema: solver
+    description: "Schéma dédié au solveur mathématique QP/MILP avec audit Write-Audit-Publish (WAP)."
+    tables:
+      - name: daily_reconstructions
+        description: "Sortie validée (WAP) du solveur mathématique QP/MILP."
         columns:
           - name: user_id
             data_tests: [not_null]

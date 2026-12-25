@@ -13,7 +13,7 @@ Le DAG Airflow `elt_daily_activity_pipeline` s'exécute du lundi au vendredi à 
 make run-elt
 ```
 Toutes les étapes sont **idempotentes** :
-* `elt-ingest extract-load` ignore les fichiers dont le couple `(source_uri, source_etag)` existe déjà dans `raw.ingested_files`.
+* `elt-ingest extract-load` ignore les fichiers dont le couple `(source_uri, source_etag)` existe déjà dans `raw.ops_ingested_files` et synchronise `raw.calendar` jusqu'au 31/12 de l'année en cours.
 * `int_window_observations_deduplicated` et `fct_daily_user_activity` utilisent la stratégie dbt `delete+insert`.
 * `elt-solve` ne réécrit que les lignes modifiées sous verrou consultatif PostgreSQL (`pg_advisory_xact_lock`).
 
@@ -22,15 +22,15 @@ Toutes les étapes sont **idempotentes** :
 | :--- | :--- | :--- |
 | `extract_load_s3_to_raw` | Erreur réseau S3/PostgreSQL ou droits IAM. | Vérifier `AWS_REGION`, `S3_BUCKET_NAME`, `DATABASE_URL`, puis relancer la tâche (aucun doublon possible). |
 | `dbt_source_freshness` | Aucun nouveau fichier reçu depuis > 36 h / 72 h. | Vérifier le dépôt des exports CSV côté SaaS/S3 sous `S3_PREFIX`. |
-| `dbt_build_staging_and_intermediate` | Échec `assert_silver_loses_no_raw_rows` ou `assert_window_bounds_valid`. | Inspecter `stg_s3__activity_exports` et `intermediate.int_activity_exports_rejected`. |
+| `dbt_build_staging_and_intermediate` | Échec `assert_silver_loses_no_raw_rows` ou `assert_window_bounds_valid`. | Inspecter `stg_s3__activity_exports` et `intermediate.err_int_activity_exports_rejected`. |
 | `run_solver_reconstruction_wap` | `ReconstructionInconsistencyError` (rollback effectué). | Des fenêtres se contredisent (ex. somme 7j > somme 30j incluante). Les tables `marts.*` restent saines : corriger l'export S3 fautif et relancer. |
-| `dbt_build_marts` | Échec d'un test `relationships` ou `tag:marts_audit`. | Vérifier si `dim_calendar` couvre bien toute la plage (`fr_public_holidays.csv`) et relancer `dbt build --select marts`. |
+| `dbt_build_marts` | Échec d'un test `relationships` ou `tag:marts_audit`. | Vérifier que `raw.calendar` est bien synchronisée (`make init-raw`), puis relancer `dbt build --select marts`. |
 
 ---
 
-## 2. Diagnostic de la quarantaine (`int_activity_exports_rejected`)
+## 2. Diagnostic de la quarantaine (`err_int_activity_exports_rejected`)
 
-Contrairement à une ingestion fragile qui plante sur une ligne mal formée, toute anomalie de format est conservée dans la vue `intermediate.int_activity_exports_rejected` avec la raison exacte :
+Contrairement à une ingestion fragile qui plante sur une ligne mal formée, toute anomalie de format est conservée dans la vue `intermediate.err_int_activity_exports_rejected` avec la raison exacte :
 
 ```sql
 -- Lister les derniers rejets (fichiers illisibles ou lignes CSV invalides)
@@ -40,13 +40,13 @@ SELECT
     rejection_reason,
     raw_line,
     rejected_at
-FROM intermediate.int_activity_exports_rejected
+FROM intermediate.err_int_activity_exports_rejected
 ORDER BY rejected_at DESC
 LIMIT 50;
 ```
 
 **Raisons possibles :**
-* `fichier non décodable en UTF-8 (...)` (`line_number = 0` dans `raw.ingested_files`) : réencoder le fichier source en UTF-8.
+* `fichier non décodable en UTF-8 (...)` (`line_number = 0` dans `raw.ops_ingested_files`) : réencoder le fichier source en UTF-8.
 * `missing_required_columns` : l'en-tête ne contient pas `user_id` et `prompt_count`.
 * `incomplete_row`, `missing_user_id`, `missing_prompt_count`, `negative_prompt_count`, `non_integer_prompt_count`, `duplicate_user_id_in_file`.
 
@@ -71,7 +71,7 @@ LIMIT 50;
 ## 4. Dictionnaire métier des tables finales (`marts.*`)
 
 ### `marts.dim_calendar`
-Dimension calendrier continue (du `2024-01-01` au 31 décembre de l'année courante + 2 ans).
+Dimension calendrier dynamique continue (du `2024-01-01` au 31 décembre de l'année courante).
 
 | Colonne | Type | Description |
 | :--- | :--- | :--- |
@@ -80,7 +80,7 @@ Dimension calendrier continue (du `2024-01-01` au 31 décembre de l'année coura
 | `month_number` | `SMALLINT` | Numéro du mois (`1` à `12`). |
 | `year_number` | `SMALLINT` | Année sur 4 chiffres. |
 | `season_name` | `TEXT` | Saison astronomique (`Spring`, `Summer`, `Autumn`, `Winter`). |
-| `is_working_day` | `BOOLEAN` | `TRUE` du lundi au vendredi hors jours fériés français (`fr_public_holidays`). |
+| `is_working_day` | `BOOLEAN` | `TRUE` du lundi au vendredi hors jours fériés français (`raw.calendar`). |
 | `is_public_holiday` | `BOOLEAN` | `TRUE` si la date correspond à un jour férié légal français. |
 | `holiday_name` | `TEXT` | Libellé du jour férié (`NULL` sinon). |
 

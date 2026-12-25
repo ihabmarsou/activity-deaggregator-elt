@@ -1,18 +1,19 @@
 -- ============================================================================
--- Initialisation idempotente des schémas et tables d'atterrissage (couche RAW).
--- Aucun filtrage métier ni typage des valeurs source n'est effectué à ce stade.
+-- Initialisation idempotente des schémas et tables d'atterrissage (couches RAW
+-- et SOLVER). Aucun filtrage métier ni typage des valeurs S3 n'est effectué ici.
 -- ============================================================================
 
 CREATE SCHEMA IF NOT EXISTS raw;
 CREATE SCHEMA IF NOT EXISTS staging;
 CREATE SCHEMA IF NOT EXISTS intermediate;
+CREATE SCHEMA IF NOT EXISTS solver;
 CREATE SCHEMA IF NOT EXISTS marts;
 
 -- ----------------------------------------------------------------------------
--- Registre d'idempotence des fichiers ingérés depuis S3 : un fichier est
--- identifié de manière unique par le couple (source_uri, source_etag).
+-- Registre technique (ops_) d'idempotence des fichiers ingérés depuis S3 :
+-- un fichier est identifié de manière unique par le couple (source_uri, source_etag).
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS raw.ingested_files (
+CREATE TABLE IF NOT EXISTS raw.ops_ingested_files (
     source_uri      TEXT        NOT NULL,
     source_etag     TEXT        NOT NULL,
     status          TEXT        NOT NULL
@@ -51,10 +52,22 @@ CREATE INDEX IF NOT EXISTS idx_raw_s3_exports_loaded_at
     ON raw.s3_activity_exports (_loaded_at);
 
 -- ----------------------------------------------------------------------------
--- Table technique recevant la sortie validée (Write-Audit-Publish) du solveur
--- mathématique QP/MILP, ensuite modélisée et exposée dans marts via dbt.
+-- Référentiel brut du calendrier et des jours fériés français alimenté
+-- automatiquement par Python (``holidays``) du 2024-01-01 au 31/12 de l'année
+-- en cours.
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS raw.solver_daily_reconstructions (
+CREATE TABLE IF NOT EXISTS raw.calendar (
+    calendar_date       DATE        PRIMARY KEY,
+    is_public_holiday   BOOLEAN     NOT NULL DEFAULT FALSE,
+    holiday_name        TEXT,
+    _loaded_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ----------------------------------------------------------------------------
+-- Table du schéma dédié ``solver`` recevant la sortie validée
+-- (Write-Audit-Publish) du solveur mathématique QP/MILP, lue par marts via dbt.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS solver.daily_reconstructions (
     user_id             TEXT             NOT NULL,
     activity_date       DATE             NOT NULL,
     estimated_activity  INTEGER          NOT NULL CHECK (estimated_activity >= 0),

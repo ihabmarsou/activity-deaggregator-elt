@@ -71,7 +71,7 @@ jobs:
       - name: Prepare dbt profile from example
         run: cp transformation/profiles.yml.example transformation/profiles.yml
 
-      - name: Deploy dbt seeds, models, snapshots and docs
+      - name: Deploy dbt models and docs
         working-directory: transformation
         run: |
           if [ -z "${PGHOST}" ] && [ -z "${DATABASE_URL}" ]; then
@@ -79,7 +79,6 @@ jobs:
             exit 0
           fi
           uv run dbt deps --profiles-dir .
-          uv run dbt seed --profiles-dir . --target prod
           uv run dbt build --profiles-dir . --target prod --vars "{\"audit_tolerance\": ${AUDIT_TOLERANCE}}"
           uv run dbt docs generate --profiles-dir . --target prod
 

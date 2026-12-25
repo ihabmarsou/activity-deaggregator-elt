@@ -15,7 +15,7 @@ Les exports SaaS reçus sur AWS S3 ne fournissent que des cumuls glissants (`pro
 * **Solveur mathématique & WAP** : `scipy` (`lsq_linear` + MILP HiGHS), `numpy` avec audit transactionnel **Write-Audit-Publish (WAP)**.
 * **Orchestration & CI/CD** : Apache Airflow (TaskFlow), Docker, GitHub Actions (`ruff`, `sqlfluff`, `pytest`, dbt Slim CI).
 
-### Flux de données (ELT)
+### Flux de données (ELT — 5 schémas)
 
 ```text
 +-------------------------------------------------------------------------+
@@ -27,17 +27,17 @@ Les exports SaaS reçus sur AWS S3 ne fournissent que des cumuls glissants (`pro
        | 1. Extract & Load brut      | 2. Transform, Solve & Audit |
        v                             v                             |
 +--------------------+    +----------------------------------------+------+
-| INGESTION (Python) |    | TRANSFORMATION (dbt + Solveur MILP)           |
-| S3 -> schéma raw   |    |                                               |
-| Idempotence ETag,  |    | [staging] -> [intermediate] -> [Solveur WAP]  |
-| métadonnée         |    |                                      |        |
+| INGESTION (Python) |    | TRANSFORMATION (dbt SQL + Solveur Python)     |
+| S3 -> raw.*        |    |                                               |
+| Calendrier FR      |    | [staging] -> [intermediate] -> [solver WAP] |
+| Idempotence ETag,  |    |                                      |        |
 | _loaded_at         |    |                                      v        |
 +---------+----------+    |                                  [marts]      |
           |               +------------------+----------------------------+
           v                                  ^                     |
 +--------------------------------------------+---------------------+------+
-| DATA WAREHOUSE (PostgreSQL / Neon)                                      |
-| raw.*  |  staging.* (vues)  |  intermediate.*  |  marts.* (fct_, dim_)  |
+| DATA WAREHOUSE (PostgreSQL / Neon — 5 schémas)                          |
+| raw.*  |  staging.* (vues)  |  intermediate.*  |  solver.*  |  marts.*  |
 +------------------------------------------------------------------+------+
                                                                    |
                                                                    v
@@ -46,6 +46,21 @@ Les exports SaaS reçus sur AWS S3 ne fournissent que des cumuls glissants (`pro
                                                         | (lecture marts) |
                                                         +-----------------+
 ```
+
+### Exemple concret de trajet (Données valides vs Quarantaine `ops_` / `err_`)
+
+Imaginons que deux fichiers arrivent aujourd'hui sur S3 :
+* **Fichier A (`csv_7_2025-03-10.csv`)** : `alice, 12` *(valide)* et `bob, -5` *(invalide : compteur négatif)*.
+* **Fichier B (`csv_7_2025-03-11.csv`)** : fichier corrompu (non décodable en UTF-8, **0 ligne** extraite).
+
+Voici comment les briques traitent ces deux fichiers sans perdre de données ni bloquer `alice` :
+1. **`raw.ops_ingested_files`** *(1 ligne par fichier)* : enregistre le Fichier A (`status='loaded'`, `rows_loaded=2`) et le Fichier B (`status='rejected'`, `error_reason='non décodable en UTF-8'`).
+2. **`raw.s3_activity_exports`** *(1 ligne par ligne CSV)* : reçoit `alice, 12` et `bob, -5` bruts en `TEXT` (le Fichier B n'y figure pas car il est illisible).
+3. **`staging.ops_stg_s3__ingested_files`** : parse les métadonnées des fichiers et vérifie les colonnes de l'en-tête (`has_required_columns`).
+4. **`staging.stg_s3__activity_exports`** : nettoie et étiquette chaque ligne sans rien supprimer : `alice` reçoit `is_valid_row = TRUE` et `bob` reçoit `is_valid_row = FALSE` (`rejection_reason = 'negative_prompt_count'`).
+5. **`intermediate` (le tri)** :
+   * **`int_window_observations_deduplicated`** ne retient que `is_valid_row = TRUE` → **`alice (12)`** part vers **`solver.daily_reconstructions`** puis **`marts.fct_daily_user_activity`**.
+   * **`err_int_activity_exports_rejected`** (quarantaine) regroupe les deux anomalies : le **Fichier B** entier (via `ops_stg_s3__ingested_files`) et la ligne de **`bob`** (via `stg_s3__activity_exports`).
 
 ---
 
@@ -58,28 +73,26 @@ Les exports SaaS reçus sur AWS S3 ne fournissent que des cumuls glissants (`pro
 │   ├── config/sources.yml      # Paramètres déclaratifs S3 (pattern, encodage, retries)
 │   ├── src/
 │   │   ├── connectors/         # Client S3 (pagination, retries, lecture CSV brute)
-│   │   ├── loaders/            # Chargement idempotent PostgreSQL (raw.*)
+│   │   ├── loaders/            # Chargement idempotent PostgreSQL (raw.*) + calendrier FR
 │   │   ├── utils/              # Configuration centralisée, logging run_id, exceptions
 │   │   ├── simulation/         # Simulateur de démo isolé sous SIM_S3_PREFIX
 │   │   └── main.py             # CLI `elt-ingest`
 │   └── tests/                  # Tests unitaires pytest avec doublures en mémoire (zéro réseau)
 ├── transformation/             # Projet dbt + solveur d'optimisation
 │   ├── models/
-│   │   ├── _sources.yml        # Sources raw + règles de freshness (_loaded_at)
-│   │   ├── staging/            # Vues 1:1 : nettoyage, typage sûr, parsing & qualification
-│   │   ├── intermediate/       # Quarantaine SQL, dédoublonnage, calendrier FR, spans users
+│   │   ├── _sources.yml        # Sources raw.* et solver.daily_reconstructions
+│   │   ├── staging/            # Vues 1:1 : s3/ (ops_stg_*, stg_*) et calendar/ (stg_calendar__days)
+│   │   ├── intermediate/       # Quarantaine (err_int_*), déduplication, enrichissement calendrier
 │   │   └── marts/              # Tables BI finales : dim_calendar, dim_users, fct_daily_user_activity
-│   ├── solver/                 # Solveur QP/MILP pur + audit pré-publication WAP (`elt-solve`)
+│   ├── solver/                 # Solveur QP/MILP pur + audit WAP vers solver.daily_reconstructions
 │   ├── macros/                 # generate_schema_name, is_french_working_day
-│   ├── seeds/                  # Référentiel versionné des jours fériés français
-│   ├── snapshots/              # Historisation SCD Type 2 (snap_fct_daily_user_activity)
 │   ├── tests/                  # 5 tests SQL singuliers d'intégrité et d'audit métier
 │   ├── dbt_project.yml         # Configuration centrale dbt
 │   ├── packages.yml            # Dépendances dbt (dbt_utils)
 │   └── profiles.yml.example    # Modèle de connexion sans secret
 ├── orchestration/
 │   ├── dags/                   # DAG Airflow principal (elt_daily_activity_dag.py)
-│   ├── scripts/                # DDL idempotent d'initialisation du schéma raw
+│   ├── scripts/                # DDL idempotent d'initialisation des schémas (init_raw_tables.sql)
 │   └── Dockerfile              # Image Python 3.12 + uv + dbt + solveur
 ├── notebooks/                  # Notebook d'évaluation (marts vs vérité terrain simulée)
 ├── docs/                       # Documentation (architecture, évaluation, conventions, CI/CD, runbook)
@@ -109,7 +122,7 @@ cp transformation/profiles.yml.example transformation/profiles.yml
 # 2. Installer les dépendances Python (prod + dev) et les hooks pre-commit
 make install
 
-# 3. Initialiser les tables raw.* et installer les packages dbt
+# 3. Initialiser les tables raw.* / solver.* (+ calendrier FR) et installer les packages dbt
 make init-raw
 make dbt-deps
 
@@ -145,8 +158,8 @@ make test-python
 
 ## 5. Documentation détaillée
 
-* [Architecture & flux ELT](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/docs/architecture.md) : détail des couches (`raw`, `staging`, `intermediate`, solveur WAP, `marts`), matérialisations et modélisation.
-* [Modèle mathématique & Évaluation](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/docs/evaluation.md) : formulation QP/MILP, audit WAP, comparaison face à la baseline naïve et graphique `marts_vs_truth.png`.
-* [Conventions & standards](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/docs/conventions.md) : nommage des modèles, colonnes et branches Git, règles Ruff/SQLFluff et checklist PR.
-* [Tests & CI/CD](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/docs/testing_and_cicd.md) : stratégie `pytest` vs `dbt test` vs WAP, fonctionnement du Slim CI, déploiement CD et gestion des secrets.
-* [Runbook d'exploitation](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/docs/runbook.md) : diagnostic des rejets, relance sur incident, ajout pas à pas d'une nouvelle source et dictionnaire des tables BI.
+* [Architecture & flux ELT](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/docs/architecture.md) : détail des 5 schémas (`raw`, `staging`, `intermediate`, `solver`, `marts`), matérialisations et modélisation.
+* [Modèle mathématique & Évaluation](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/docs/evaluation.md) : formulation QP/MILP, audit WAP, comparaison face à la baseline naïve et graphique `marts_vs_truth.png`.
+* [Conventions & standards](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/docs/conventions.md) : nommage des modèles (`ops_`, `err_`), colonnes et branches Git, règles Ruff/SQLFluff et checklist PR.
+* [Tests & CI/CD](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/docs/testing_and_cicd.md) : stratégie `pytest` vs `dbt test` vs WAP, fonctionnement du Slim CI, déploiement CD et gestion des secrets.
+* [Runbook d'exploitation](file:///c:/Users/ihabm/GITHUB/activity-deaggregator-elt/docs/runbook.md) : diagnostic des rejets (`err_int_activity_exports_rejected`), relance sur incident, ajout pas à pas d'une nouvelle source et dictionnaire des tables BI.

@@ -11,7 +11,7 @@ WITH file_level_rejects AS (
             'missing_required_columns'
         ) AS rejection_reason,
         _loaded_at AS rejected_at
-    FROM {{ ref('stg_s3__ingested_files') }}
+    FROM {{ ref('ops_stg_s3__ingested_files') }}
     WHERE
         status = 'rejected'
         OR (

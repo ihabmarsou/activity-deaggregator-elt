@@ -23,8 +23,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="Logs détaillés (DEBUG)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("init-raw", help="Initialise les schémas et tables raw.*")
-    sub.add_parser("extract-load", help="Extrait les CSV S3 et les charge bruts dans raw.*")
+    sub.add_parser(
+        "init-raw",
+        help="Initialise raw.* / solver.* et synchronise le calendrier FR",
+    )
+    sub.add_parser(
+        "extract-load",
+        help="Synchronise le calendrier FR, extrait les CSV S3 et les charge bruts dans raw.*",
+    )
 
     sim = sub.add_parser("simulate", help="Outil de démonstration isolé (hors production)")
     sim_sub = sim.add_subparsers(dest="sim_action", required=True)

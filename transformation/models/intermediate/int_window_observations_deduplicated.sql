@@ -27,12 +27,12 @@ WITH valid_rows AS (
         is_valid_row
         AND window_days IN (7, 15, 30)
         AND prompt_count >= 0
-    {% if is_incremental() %}
-      AND _loaded_at >= (
-          SELECT COALESCE(MAX(_loaded_at), '1900-01-01'::TIMESTAMPTZ)
-          FROM {{ this }}
-      )
-    {% endif %}
+        {% if is_incremental() %}
+            AND _loaded_at >= (
+                SELECT COALESCE(MAX(prev._loaded_at), '1900-01-01'::TIMESTAMPTZ)
+                FROM {{ this }} AS prev
+            )
+        {% endif %}
 )
 
 SELECT

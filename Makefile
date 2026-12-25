@@ -11,7 +11,7 @@ install: ## Installe les dépendances Python (prod + dev) et les hooks pre-commi
 	uv sync
 	$(UV) pre-commit install || true
 
-init-raw: ## Initialise les schémas et tables brutes (raw.*) dans PostgreSQL
+init-raw: ## Initialise les schémas/tables raw.* + solver.* et synchronise le calendrier FR
 	$(UV) elt-ingest init-raw
 
 ingest: ## Exécute uniquement l'Extract & Load S3 -> schéma raw
@@ -57,11 +57,10 @@ test-python: ## Lance les tests unitaires pytest (sans appels réseau ni BDD)
 test-integration: ## Lance tous les tests (unitaires + intégration sur TEST_DATABASE_URL)
 	$(UV) pytest
 
-run-elt: ## Exécute la chaîne ELT complète en local (init-raw -> ingest -> dbt seed/stg/int -> solver -> dbt marts)
+run-elt: ## Exécute la chaîne ELT complète en local (init-raw -> ingest -> dbt stg/int -> solver -> dbt marts)
 	$(UV) elt-ingest init-raw
 	$(UV) elt-ingest extract-load
 	cd $(DBT_DIR) && $(UV) dbt source freshness --profiles-dir . || true
-	cd $(DBT_DIR) && $(UV) dbt seed --profiles-dir .
 	cd $(DBT_DIR) && $(UV) dbt build --profiles-dir . --select staging intermediate --exclude tag:marts_audit
 	$(UV) elt-solve
 	cd $(DBT_DIR) && $(UV) dbt build --profiles-dir . --select marts

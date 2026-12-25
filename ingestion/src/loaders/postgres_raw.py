@@ -1,8 +1,9 @@
 """Chargement brut idempotent dans PostgreSQL (schéma ``raw``).
 
 Responsabilités strictes (Load uniquement) :
-* Initialise les tables ``raw.*`` si nécessaire ;
-* Assure l'idempotence par couple ``(source_uri, source_etag)`` dans ``raw.ingested_files`` ;
+* Initialise les tables ``raw.*`` et ``solver.*`` si nécessaire ;
+* Synchronise de manière idempotente ``raw.calendar`` (2024-01-01 -> 31/12 année en cours) ;
+* Assure l'idempotence par couple ``(source_uri, source_etag)`` dans ``raw.ops_ingested_files`` ;
 * Insère les lignes CSV brutes en ``TEXT`` avec la métadonnée ``_loaded_at`` dans
   ``raw.s3_activity_exports`` sans modifier ni filtrer les valeurs métier.
 """
@@ -11,8 +12,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
+import holidays
 import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
 from psycopg.types.json import Jsonb
@@ -32,6 +35,7 @@ from ingestion.src.utils.retry import retry_call
 logger = logging.getLogger(__name__)
 
 LEGACY_ETAG = "legacy"
+CALENDAR_START_DATE = date(2024, 1, 1)
 
 
 @dataclass
@@ -70,10 +74,68 @@ def ensure_raw_schema(conn: psycopg.Connection, init_sql_path: Path) -> None:
     logger.info("Schéma et tables raw initialisés depuis %s.", init_sql_path.name)
 
 
+def generate_french_calendar(
+    start_date: date = CALENDAR_START_DATE,
+    end_year: int | None = None,
+) -> list[tuple[date, bool, str | None]]:
+    """Génère ``(calendar_date, is_public_holiday, holiday_name)`` jusqu'au 31/12 cible."""
+    target_end_year = date.today().year if end_year is None else end_year
+    end_date = date(target_end_year, 12, 31)
+    if end_date < start_date:
+        return []
+
+    fr_holidays = holidays.country_holidays(
+        "FR",
+        years=range(start_date.year, target_end_year + 1),
+        language="fr",
+    )
+    total_days = (end_date - start_date).days + 1
+    rows: list[tuple[date, bool, str | None]] = []
+    for offset in range(total_days):
+        day = start_date + timedelta(days=offset)
+        holiday_name = fr_holidays.get(day)
+        rows.append((day, holiday_name is not None, holiday_name))
+    return rows
+
+
+def sync_french_calendar(
+    conn: psycopg.Connection,
+    *,
+    start_date: date = CALENDAR_START_DATE,
+    end_year: int | None = None,
+) -> int:
+    """Charge de façon idempotente ``raw.calendar`` jusqu'au 31/12 de l'année en cours."""
+    rows = generate_french_calendar(start_date=start_date, end_year=end_year)
+    if not rows:
+        return 0
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO raw.calendar (calendar_date, is_public_holiday, holiday_name)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (calendar_date) DO UPDATE
+            SET is_public_holiday = EXCLUDED.is_public_holiday,
+                holiday_name      = EXCLUDED.holiday_name,
+                _loaded_at        = NOW()
+            """,
+            rows,
+        )
+    target_year = date.today().year if end_year is None else end_year
+    logger.info(
+        "Calendrier FR synchronisé dans raw.calendar (%s -> %d-12-31 : %d jours).",
+        start_date.isoformat(),
+        target_year,
+        len(rows),
+    )
+    return len(rows)
+
+
 def fetch_registry(conn: psycopg.Connection) -> dict[str, set[str]]:
     """Retourne ``{source_uri: {source_etag, ...}}`` des fichiers déjà enregistrés."""
     registry: dict[str, set[str]] = {}
-    for source_uri, etag in conn.execute("SELECT source_uri, source_etag FROM raw.ingested_files"):
+    for source_uri, etag in conn.execute(
+        "SELECT source_uri, source_etag FROM raw.ops_ingested_files"
+    ):
         registry.setdefault(source_uri, set()).add(etag)
     return registry
 
@@ -87,7 +149,7 @@ def adopt_legacy_file(
     """Associe l'ETag S3 courant à un fichier ``legacy`` sans rechargement."""
     conn.execute(
         """
-        INSERT INTO raw.ingested_files (source_uri, source_etag, status, file_name)
+        INSERT INTO raw.ops_ingested_files (source_uri, source_etag, status, file_name)
         VALUES (%s, %s, 'adopted', %s)
         ON CONFLICT (source_uri, source_etag) DO NOTHING
         """,
@@ -112,7 +174,7 @@ def load_raw_file(
     with conn.transaction(), conn.cursor() as cur:
         inserted = cur.execute(
             """
-            INSERT INTO raw.ingested_files
+            INSERT INTO raw.ops_ingested_files
                 (source_uri, source_etag, status, rows_loaded, file_name, raw_header, error_reason)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (source_uri, source_etag) DO NOTHING
@@ -259,16 +321,17 @@ def ingest_exports(
 
 
 def init_raw_tables(settings: Settings) -> None:
-    """Initialise les schémas et tables ``raw.*`` dans PostgreSQL."""
+    """Initialise les schémas/tables ``raw.*`` + ``solver.*`` et le calendrier FR."""
     try:
         with connect_postgres(settings.database_url) as conn:
             ensure_raw_schema(conn, settings.init_raw_sql_path)
+            sync_french_calendar(conn)
     except psycopg.Error as exc:
         raise IngestionError(f"Erreur base de données à l'initialisation raw : {exc}") from exc
 
 
 def ingest_s3_to_raw(settings: Settings, *, s3_client=None) -> IngestionReport:
-    """Point d'entrée de la brique d'ingestion (S3 -> schéma ``raw``)."""
+    """Point d'entrée de la brique d'ingestion (S3 -> ``raw`` + synchro calendrier FR)."""
     source_config = (
         load_source_config(settings.sources_config_path)
         if settings.sources_config_path.exists()
@@ -283,6 +346,7 @@ def ingest_s3_to_raw(settings: Settings, *, s3_client=None) -> IngestionReport:
     )
     try:
         with connect_postgres(settings.database_url) as conn:
+            sync_french_calendar(conn)
             return ingest_exports(conn, source, source_config=source_config)
     except psycopg.Error as exc:
         raise IngestionError(f"Erreur base de données pendant l'ingestion : {exc}") from exc

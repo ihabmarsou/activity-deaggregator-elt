@@ -22,7 +22,7 @@ WITH source_data AS (
                 )
             ) AS col
         ) AS normalized_columns
-    FROM {{ source('raw', 'ingested_files') }}
+    FROM {{ source('raw', 'ops_ingested_files') }}
 )
 
 SELECT

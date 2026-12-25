@@ -8,13 +8,12 @@ Ce guide fixe les règles appliquées sur l'ensemble du monorepo afin d'assurer 
 
 ### Modèles par couche
 * **Staging** : `stg_<source>__<entite_pluriel>.sql` (double underscore entre source et entité).
-  Exemples : `stg_s3__activity_exports.sql`, `stg_s3__ingested_files.sql`, `stg_solver__daily_estimates.sql`.
+  Exemples : `stg_s3__activity_exports.sql`, `stg_calendar__days.sql`, `ops_stg_s3__ingested_files.sql` (préfixe `ops_` pour le suivi technique d'ingestion).
 * **Intermediate** : `int_<entite>_<verbe_ou_statut>.sql`.
-  Exemples : `int_window_observations_deduplicated.sql`, `int_activity_exports_rejected.sql`, `int_users_observed_spans.sql`.
+  Exemples : `int_window_observations_deduplicated.sql`, `int_calendar_days.sql`, `err_int_activity_exports_rejected.sql` (préfixe `err_` pour les tables/vues d'erreurs et de quarantaine).
 * **Marts** :
   * Tables de faits : `fct_<evenement_pluriel_ou_grain>.sql` (ex. `fct_daily_user_activity.sql`).
   * Dimensions : `dim_<entite_pluriel>.sql` (ex. `dim_calendar.sql`, `dim_users.sql`).
-* **Snapshots** : `snap_<modele_cible>.sql`.
 * **Tests singuliers** : `assert_<regle_metier>.sql` dans `transformation/tests/`.
 
 ### Colonnes (strictement `snake_case` en anglais)
@@ -44,7 +43,7 @@ Ce guide fixe les règles appliquées sur l'ensemble du monorepo afin d'assurer 
 * Mots-clés SQL en **MAJUSCULES** (`SELECT`, `FROM`, `WHERE`, `COALESCE`, `INNER JOIN`).
 * Privilégier les **CTE nommées** (`WITH ... AS (...)`) plutôt que les sous-requêtes imbriquées.
 * Toujours qualifier les colonnes lors de jointures (`f.activity_date`, `c.calendar_date`) et utiliser `AS` pour les alias de tables et de colonnes.
-* Ne jamais référencer directement un nom de table physique : utiliser systématiquement `{{ source(...) }}` en `staging` et `{{ ref(...) }}` dans les couches aval.
+* Ne jamais référencer directement un nom de table physique : utiliser systématiquement `{{ source(...) }}` (sur `raw.*` en `staging`, et sur `solver.daily_reconstructions` dans `fct_daily_user_activity`) et `{{ ref(...) }}` entre modèles dbt.
 
 ---
 

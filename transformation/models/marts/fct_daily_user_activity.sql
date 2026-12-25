@@ -7,24 +7,24 @@
 }}
 
 SELECT
-    e.daily_activity_id,
-    e.user_id,
-    e.activity_date,
-    e.estimated_activity,
-    e.continuous_estimate,
-    e.is_stable,
+    MD5(s.user_id || '|' || s.activity_date::TEXT) AS daily_activity_id,
+    s.user_id,
+    s.activity_date,
+    s.estimated_activity,
+    s.continuous_estimate,
+    s.is_stable,
     c.is_working_day,
-    e._loaded_at AS updated_at
-FROM {{ ref('stg_solver__daily_estimates') }} AS e
+    s._loaded_at AS updated_at
+FROM {{ source('solver', 'daily_reconstructions') }} AS s
 INNER JOIN {{ ref('dim_users') }} AS u
     ON
-        e.user_id = u.user_id
-        AND e.activity_date BETWEEN u.first_seen_date AND u.last_seen_date
+        s.user_id = u.user_id
+        AND s.activity_date BETWEEN u.first_seen_date AND u.last_seen_date
 INNER JOIN {{ ref('dim_calendar') }} AS c
-    ON e.activity_date = c.calendar_date
+    ON s.activity_date = c.calendar_date
 {% if is_incremental() %}
-WHERE e._loaded_at >= (
-    SELECT COALESCE(MAX(updated_at), '1900-01-01'::TIMESTAMPTZ)
-    FROM {{ this }}
-)
+    WHERE s._loaded_at >= (
+        SELECT COALESCE(MAX(prev.updated_at), '1900-01-01'::TIMESTAMPTZ)
+        FROM {{ this }} AS prev
+    )
 {% endif %}

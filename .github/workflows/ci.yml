@@ -93,7 +93,7 @@ jobs:
       - name: SQLFluff lint (PostgreSQL + dbt templater)
         run: uv run sqlfluff lint transformation/models transformation/tests
 
-      - name: Initialize raw landing tables in CI database
+      - name: Initialize raw/solver tables and sync FR holidays in CI database
         run: uv run elt-ingest init-raw
 
       - name: Download production dbt manifest (Slim CI state)
@@ -109,7 +109,6 @@ jobs:
       - name: Run dbt Slim CI (state:modified+ --defer) or full CI build
         working-directory: transformation
         run: |
-          uv run dbt seed --profiles-dir . --target ci
           if [ -f "prod_state/manifest.json" ]; then
             echo "Manifest prod détecté : exécution dbt Slim CI"
             uv run dbt build --profiles-dir . --target ci \
@@ -125,5 +124,5 @@ jobs:
           uv run python -c "
           import os, psycopg
           with psycopg.connect(os.environ['DATABASE_URL'], autocommit=True) as conn:
-              conn.execute('DROP SCHEMA IF EXISTS raw, staging, intermediate, marts CASCADE')
+              conn.execute('DROP SCHEMA IF EXISTS raw, staging, intermediate, solver, marts CASCADE')
           "

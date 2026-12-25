@@ -1,10 +1,10 @@
 """DAG Airflow quotidien de la plateforme ELT activity-deaggregator-elt.
 
 Chaîne d'exécution :
-1. ``init_raw_tables`` : initialisation idempotente du schéma ``raw`` ;
+1. ``init_raw_tables`` : init idempotente de ``raw``/``solver`` et synchro du calendrier FR ;
 2. ``extract_load_s3_to_raw`` : ingestion Python brute depuis S3 (idempotente par ETag) ;
 3. ``dbt_source_freshness`` : contrôle de fraîcheur sur les sources ``raw`` (``_loaded_at``) ;
-4. ``dbt_build_staging_and_intermediate`` : seed + modèles/tests ``staging``/``intermediate`` ;
+4. ``dbt_build_staging_and_intermediate`` : modèles/tests ``staging``/``intermediate`` ;
 5. ``run_solver_reconstruction_wap`` : solveur QP/MILP avec verrou consultatif et audit WAP ;
 6. ``dbt_build_marts`` : publication/audit des tables BI (``dim_*``, ``fct_daily_user_activity``) ;
 7. ``dbt_docs_generate`` : mise à jour du catalogue dbt.
@@ -138,7 +138,6 @@ def elt_daily_activity_pipeline():
 
     @task
     def dbt_build_staging_and_intermediate() -> None:
-        _run_dbt_cli(["seed"])
         _run_dbt_cli(
             ["build", "--select", "staging", "intermediate", "--exclude", "tag:marts_audit"]
         )

@@ -10,7 +10,7 @@ Ce document décrit les différents niveaux de validation de la plateforme (code
 | :--- | :--- | :--- | :--- |
 | **Tests unitaires Python** | `pytest` (`-m "not integration"`) | Configuration (`load_settings`), connecteur S3 (`FakeS3`, pagination, retries), loader idempotent (`FakeRawPostgres`), solveur QP/MILP (`solve_series`), scénario incrémental, rollback WAP (`FakeSolverConn`), garde-fous d'architecture. | À chaque commit / PR (zéro réseau, zéro base). |
 | **Tests génériques dbt** | `dbt test` (YAML) | Contraintes structurelles sur chaque couche : `unique`, `not_null`, `accepted_values`, `relationships` (clés étrangères `fct_daily_user_activity` vers `dim_users` et `dim_calendar`). | À chaque PR (Slim CI) et à chaque run Airflow. |
-| **Fraîcheur des sources** | `dbt source freshness` | Vérifie `_loaded_at` sur `raw.ingested_files` et `raw.s3_activity_exports` (warning après 36 h, erreur après 72 h pour tolérer les week-ends). | À chaque run Airflow quotidien. |
+| **Fraîcheur des sources** | `dbt source freshness` | Vérifie `_loaded_at` sur `raw.ops_ingested_files` et `raw.s3_activity_exports` (warning après 36 h, erreur après 72 h pour tolérer les week-ends). | À chaque run Airflow quotidien. |
 | **Tests singuliers dbt** | `dbt test` (SQL) | Règles métier : aucune perte `staging -> intermediate`, bornes de fenêtres exactes, activité nulle les jours non ouvrés, sommes Gold = observations Silver, série bornée à `[first_seen_date, last_seen_date]`. | À chaque PR et après `dbt build --select marts`. |
 | **Audit WAP transactionnel** | Python (`audit.py`) | Exécuté **dans la transaction PostgreSQL** avant le commit du solveur : en cas d'écart > `AUDIT_TOLERANCE` ou d'activité un jour non ouvré, lève `ReconstructionInconsistencyError` et déclenche un rollback complet. | À chaque exécution de `elt-solve`. |
 
@@ -23,7 +23,7 @@ Le workflow [.github/workflows/ci.yml](file:///c:/Users/ihabm/GITHUB/projet-elt-
 2. **`sql-lint-and-dbt-slim-ci`** :
    * Démarre un conteneur PostgreSQL 16 jetable.
    * Exécute `sqlfluff lint` sur `transformation/models` et `transformation/tests`.
-   * Initialise les tables `raw.*` (`elt-ingest init-raw`).
+   * Initialise les tables `raw.*`, `solver.*` et les jours fériés FR (`elt-ingest init-raw`).
    * Récupère le dernier `manifest.json` de production (`dbt-prod-manifest`) et exécute :
      ```bash
      dbt build --profiles-dir . --target ci --select "state:modified+" --defer --state ./prod_state
@@ -40,7 +40,7 @@ Le workflow [.github/workflows/ci.yml](file:///c:/Users/ihabm/GITHUB/projet-elt-
 
 Défini dans [.github/workflows/cd.yml](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/.github/workflows/cd.yml), déclenché au merge sur `main` (ou manuellement via `workflow_dispatch`) :
 1. **`build-orchestration-image`** : construit l'image Docker reproductible [orchestration/Dockerfile](file:///c:/Users/ihabm/GITHUB/projet-elt-refacto/orchestration/Dockerfile) et prépare le déploiement des DAGs Airflow (`TODO:` brancher le push vers GHCR/ECR/GAR et la synchro des DAGs).
-2. **`deploy-dbt-production`** : installe les dépendances de production (`uv sync --no-dev`), exécute `dbt deps`, `dbt seed --target prod`, `dbt build --target prod`, génère la documentation (`dbt docs generate`) et publie l'artefact `dbt-prod-manifest` pour les futures PR.
+2. **`deploy-dbt-production`** : installe les dépendances de production (`uv sync --no-dev`), exécute `dbt deps`, `dbt build --target prod`, génère la documentation (`dbt docs generate`) et publie l'artefact `dbt-prod-manifest` pour les futures PR.
 
 ---
 
@@ -50,5 +50,5 @@ Défini dans [.github/workflows/cd.yml](file:///c:/Users/ihabm/GITHUB/projet-elt
 * **En production** : aucune clé en clair dans le dépôt. Les secrets sont injectés par GitHub Secrets / Airflow Connections / coffre-fort (AWS Secrets Manager ou GCP Secret Manager).
 * **Principe du moindre privilège recommandé** :
   * **Rôle Ingestion (`elt-ingest`)** : lecture seule S3 (`s3:ListBucket`, `s3:GetObject` sur `raw/*`) + `INSERT/SELECT` sur `raw.*` uniquement.
-  * **Rôle Transformation (`dbt` + `elt-solve`)** : `SELECT` sur `raw.*`, écriture sur `staging.*`, `intermediate.*`, `marts.*` et `raw.solver_daily_reconstructions`.
+  * **Rôle Transformation (`dbt` + `elt-solve`)** : `SELECT` sur `raw.*`, écriture sur `staging.*`, `intermediate.*`, `solver.daily_reconstructions` et `marts.*`.
   * **Rôle BI (Metabase / Looker)** : `SELECT` sur `marts.*` uniquement.

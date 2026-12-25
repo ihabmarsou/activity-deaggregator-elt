@@ -7,9 +7,7 @@ profile: "activity_deaggregator_dwh"
 model-paths: ["models"]
 analysis-paths: ["analyses"]
 test-paths: ["tests"]
-seed-paths: ["seeds"]
 macro-paths: ["macros"]
-snapshot-paths: ["snapshots"]
 
 clean-targets:
   - "target"
@@ -19,14 +17,6 @@ vars:
   # Tolérance maximale autorisée entre la somme reconstruite et le total observé.
   # Surchargée par --vars '{"audit_tolerance": ...}' selon AUDIT_TOLERANCE.
   audit_tolerance: 2
-
-seeds:
-  activity_deaggregator_dwh:
-    +schema: raw
-
-snapshots:
-  activity_deaggregator_dwh:
-    +target_schema: intermediate
 
 models:
   activity_deaggregator_dwh:

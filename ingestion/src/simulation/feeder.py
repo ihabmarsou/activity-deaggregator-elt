@@ -32,11 +32,11 @@ PIPELINE_TABLES = (
     "marts.fct_daily_user_activity",
     "marts.dim_users",
     "marts.dim_calendar",
+    "solver.daily_reconstructions",
     "intermediate.int_window_observations_deduplicated",
-    "intermediate.int_activity_exports_rejected",
-    "raw.solver_daily_reconstructions",
+    "intermediate.err_int_activity_exports_rejected",
     "raw.s3_activity_exports",
-    "raw.ingested_files",
+    "raw.ops_ingested_files",
 )
 
 
@@ -157,12 +157,12 @@ def clean_s3_simulation(settings: Settings, clean_truth: bool = False, s3=None) 
 
 
 def reset_pipeline_tables(conn: psycopg.Connection) -> list[str]:
-    """Vide les tables de démonstration dans ``raw``, ``intermediate`` et ``marts``."""
+    """Vide les tables de démonstration dans ``raw``, ``intermediate``, ``solver`` et ``marts``."""
     existing = {
         f"{schema}.{table}"
         for schema, table in conn.execute(
             "SELECT table_schema, table_name FROM information_schema.tables "
-            "WHERE table_schema IN ('raw', 'staging', 'intermediate', 'marts') "
+            "WHERE table_schema IN ('raw', 'staging', 'intermediate', 'solver', 'marts') "
             "AND table_type = 'BASE TABLE'"
         )
     }

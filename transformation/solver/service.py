@@ -3,9 +3,9 @@
 Séquence transactionnelle :
 1. Verrou consultatif PostgreSQL (``pg_advisory_xact_lock``) ;
 2. Lecture de ``intermediate.int_window_observations_deduplicated``,
-   ``intermediate.int_calendar_days`` et des ancres dans ``raw.solver_daily_reconstructions`` ;
+   ``intermediate.int_calendar_days`` et des ancres dans ``solver.daily_reconstructions`` ;
 3. Résolution utilisateur par utilisateur via :func:`solve_series` ;
-4. Upsert des seules lignes modifiées dans ``raw.solver_daily_reconstructions`` ;
+4. Upsert des seules lignes modifiées dans ``solver.daily_reconstructions`` ;
 5. Audit WAP (:func:`run_audit`) dans la même transaction.
 """
 
@@ -145,7 +145,7 @@ def _fetch_existing_activity(
     rows = conn.execute(
         """
         SELECT user_id, activity_date, estimated_activity, is_stable
-        FROM raw.solver_daily_reconstructions
+        FROM solver.daily_reconstructions
         WHERE activity_date BETWEEN %s AND %s
         """,
         (start, end),
@@ -160,7 +160,7 @@ def _upsert_reconstructions(cur: psycopg.Cursor, rows: list[ActivityRow]) -> Non
         return
     cur.executemany(
         """
-        INSERT INTO raw.solver_daily_reconstructions (
+        INSERT INTO solver.daily_reconstructions (
             user_id, activity_date, estimated_activity, continuous_estimate, is_stable, _loaded_at
         )
         VALUES (%s, %s, %s, %s, %s, NOW())
@@ -257,7 +257,7 @@ def reconstruct_all_users(
         run_audit(conn, config.audit_tolerance)
 
     logger.info(
-        "Reconstruction publiée dans raw.solver_daily_reconstructions : %d utilisateur(s), "
+        "Reconstruction publiée dans solver.daily_reconstructions : %d utilisateur(s), "
         "%d fenêtre(s), %d ligne(s) écrite(s), %d inchangée(s), écart max=%.2f, %d repli(s) MILP.",
         report.users,
         report.windows,
