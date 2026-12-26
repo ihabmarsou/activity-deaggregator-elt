@@ -25,6 +25,7 @@ import psycopg
 from botocore.exceptions import ClientError
 
 from ingestion.src.utils.config import Settings
+from ingestion.src.utils.exceptions import IngestionError
 
 logger = logging.getLogger(__name__)
 
@@ -145,15 +146,25 @@ def clean_s3_simulation(settings: Settings, clean_truth: bool = False, s3=None) 
     if clean_truth:
         keys.append({"Key": paths.ground_truth_key})
 
+    deleted_count = 0
     for i in range(0, len(keys), 1000):
-        s3.delete_objects(Bucket=bucket, Delete={"Objects": keys[i : i + 1000]})
+        resp = s3.delete_objects(Bucket=bucket, Delete={"Objects": keys[i : i + 1000]}) or {}
+        errors = resp.get("Errors") or []
+        if errors:
+            first = errors[0]
+            raise IngestionError(
+                f"Impossible de supprimer {len(errors)} objet(s) sous s3://{bucket}/{paths.prefix} "
+                f"({first.get('Code', 'Error')} sur {first.get('Key')} : {first.get('Message')}). "
+                f"Vérifiez le droit IAM s3:DeleteObject ou changez SIM_S3_PREFIX dans .env."
+            )
+        deleted_count += len(keys[i : i + 1000])
     logger.info(
         "Nettoyage S3 simulation terminé (%d objets supprimés sous s3://%s/%s).",
-        len(keys),
+        deleted_count,
         bucket,
         paths.prefix,
     )
-    return len(keys)
+    return deleted_count
 
 
 def reset_pipeline_tables(conn: psycopg.Connection) -> list[str]:
@@ -181,6 +192,8 @@ def _upload_window_csv(
     end_idx: int,
     dates: list[date],
     truth: dict[str, np.ndarray],
+    *,
+    extra_rows: list[tuple[str, str]] | None = None,
 ) -> str | None:
     start_idx = end_idx - window + 1
     if start_idx < 0:
@@ -191,6 +204,8 @@ def _upload_window_csv(
     writer.writerow(["user_id", "prompt_count"])
     for uid, series in truth.items():
         writer.writerow([uid, int(series[start_idx : end_idx + 1].sum())])
+    for bad_uid, bad_count in extra_rows or []:
+        writer.writerow([bad_uid, bad_count])
     s3.put_object(
         Bucket=bucket,
         Key=f"{paths.raw_prefix}{filename}",
@@ -198,6 +213,66 @@ def _upload_window_csv(
         ContentType="text/csv",
     )
     return filename
+
+
+def _inject_simulation_errors(
+    s3,
+    bucket: str,
+    paths: SimulationPaths,
+    dates: list[date],
+    uploaded_7d_dates: list[date],
+) -> tuple[int, int]:
+    """Injecte un faible volume d'anomalies (lignes négatives/invalides + 1 fichier corrompu)."""
+    bad_rows_injected = 0
+    row_anomalies: list[tuple[str, str]] = [
+        ("user_err_neg", "-5"),
+        ("user_err_nan", "abc"),
+        ("", "12"),
+    ]
+    if uploaded_7d_dates:
+        step = max(1, len(uploaded_7d_dates) // len(row_anomalies))
+        chosen_indices = [
+            min(i * step, len(uploaded_7d_dates) - 1) for i in range(len(row_anomalies))
+        ]
+        # Évite de réécrire deux fois le même fichier si l'historique est très court.
+        seen_dates: set[date] = set()
+        for idx, (bad_uid, bad_count) in zip(chosen_indices, row_anomalies, strict=True):
+            target_date = uploaded_7d_dates[idx]
+            if target_date in seen_dates:
+                continue
+            seen_dates.add(target_date)
+            key = f"{paths.raw_prefix}csv_7_{target_date.isoformat()}.csv"
+            existing = s3.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8")
+            buf = io.StringIO()
+            csv.writer(buf).writerow([bad_uid, bad_count])
+            s3.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=(existing + buf.getvalue()).encode("utf-8"),
+                ContentType="text/csv",
+            )
+            bad_rows_injected += 1
+
+    # 1 fichier corrompu (non UTF-8) sur une date inutilisée pour préserver les données valides.
+    used_dates = set(uploaded_7d_dates)
+    corrupt_date = next((d for d in dates[6:] if d not in used_dates), None)
+    corrupted_files = 0
+    if corrupt_date is not None:
+        corrupt_key = f"{paths.raw_prefix}csv_7_{corrupt_date.isoformat()}.csv"
+        s3.put_object(
+            Bucket=bucket,
+            Key=corrupt_key,
+            Body=b"user_id,prompt_count\n\xff\xfe,12\n",
+            ContentType="text/csv",
+        )
+        corrupted_files = 1
+
+    logger.info(
+        "Simulateur : %d anomalie(s) ligne et %d fichier(s) corrompu(s) injectés.",
+        bad_rows_injected,
+        corrupted_files,
+    )
+    return bad_rows_injected, corrupted_files
 
 
 def _bootstrap_raw_exports_s3(
@@ -208,11 +283,14 @@ def _bootstrap_raw_exports_s3(
     truth: dict[str, np.ndarray],
     fr_holidays,
     seed: int = 123,
+    *,
+    inject_errors: bool = True,
 ) -> tuple[int, date | None]:
     """Génère tout l'historique d'exports irréguliers si ``sim/raw/`` est vide."""
     rng = np.random.default_rng(seed)
     uploaded_count = 0
     last_upload_date: date | None = None
+    uploaded_7d_dates: list[date] = []
 
     idx = 6
     while idx < len(dates):
@@ -226,6 +304,7 @@ def _bootstrap_raw_exports_s3(
         if _upload_window_csv(s3, bucket, paths, 7, idx, dates, truth):
             uploaded_count += 1
             last_upload_date = d
+            uploaded_7d_dates.append(d)
         want_15 = idx >= 14 and (step >= 4 or rng.random() < 0.30)
         if want_15 and _upload_window_csv(s3, bucket, paths, 15, idx, dates, truth):
             uploaded_count += 1
@@ -247,7 +326,13 @@ def _bootstrap_raw_exports_s3(
         for w in (7, 15, 30):
             if _upload_window_csv(s3, bucket, paths, w, last_working_idx, dates, truth):
                 uploaded_count += 1
+                if w == 7:
+                    uploaded_7d_dates.append(dates[last_working_idx])
         last_upload_date = dates[last_working_idx]
+
+    if inject_errors:
+        _, corrupted_files = _inject_simulation_errors(s3, bucket, paths, dates, uploaded_7d_dates)
+        uploaded_count += corrupted_files
 
     return uploaded_count, last_upload_date
 

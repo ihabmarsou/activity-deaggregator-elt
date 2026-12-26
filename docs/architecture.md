@@ -9,27 +9,94 @@ Ce document détaille le flux de données, le découpage strict des responsabili
 Le pipeline reconstruit une série journalière entière d'activité par utilisateur à partir d'exports CSV irréguliers donnant des sommes sur fenêtres glissantes de 7, 15 et 30 jours.
 
 ```text
-1. S3 (csv_<7|15|30>_<YYYY-MM-DD>.csv) + Python `holidays` (calendrier 2024-01-01 -> 31/12 année courante)
-       │  elt-ingest init-raw / extract-load (boto3 + psycopg, idempotent par ETag)
-       ▼
-2. raw.s3_activity_exports · raw.ops_ingested_files · raw.calendar
-       │  dbt source freshness -> dbt build --select staging intermediate
-       ▼
-3. staging.* (vues 1:1 : stg_s3__activity_exports, ops_stg_s3__ingested_files, stg_calendar__days)
-       │
-       ├──► intermediate.err_int_activity_exports_rejected   (quarantaine SQL avec raisons)
-       ├──► intermediate.int_window_observations_deduplicated (incrémental delete+insert)
-       └──► intermediate.int_calendar_days                    (saisons + is_working_day)
-       │
-       │  elt-solve (verrou consultatif + QP/MILP HiGHS + audit WAP transactionnel)
-       ▼
-4. solver.daily_reconstructions
-       │  dbt build --select marts
-       ▼
-5. marts.dim_calendar · marts.dim_users · marts.fct_daily_user_activity
-       │
-       ▼
-6. Outils BI / Analytics (lecture exclusive du schéma marts)
+====================================================================================================
+                                    0. SOURCES EXTERNES
+====================================================================================================
+  [AWS S3 — Exports CSV irréguliers]                           [Librairie Python `holidays`]
+   • Fichier A : csv_7_2025-03-10.csv                           • Jours calendaires & fériés FR
+       - ligne 2 : alice, 12   (valide)                           du 2024-01-01 au 31/12 année N
+       - ligne 3 : bob, -5     (invalide : négatif)
+   • Fichier B : csv_7_2025-03-11.csv (corrompu UTF-8, 0 ligne)
+                     │                                                       │
+                     │  PYTHON : `elt-ingest init-raw` & `extract-load`      │
+                     │  (Pagination S3 · Retries · Idempotence ETag · _loaded_at · zéro filtrage)
+                     ▼                                                       ▼
+====================================================================================================
+                         1. SCHÉMA `raw` (Bronze — Tables brutes PostgreSQL)
+====================================================================================================
+  ┌──────────────────────────────┐  ┌───────────────────────────────┐  ┌──────────────────────────┐
+  │ raw.ops_ingested_files       │  │ raw.s3_activity_exports       │  │ raw.calendar             │
+  │ [TABLE · 1 ligne = 1 FICHIER]│  │ [TABLE · 1 ligne = 1 LIGNE]   │  │ [TABLE · 1 ligne = 1 JOUR│
+  │ PK: (source_uri, source_etag)│  │ Valeurs en TEXT (jamais crash)│  │ PK: calendar_date        │
+  │ • Fichier A : loaded (2 lig) │  │ • alice | "12" | _file_name   │  │ • 2025-01-01 | férié=OK  │
+  │ • Fichier B : rejected (UTF8)│  │ • bob   | "-5" | _file_name   │  │ • 2025-03-10 | férié=NON │
+  └──────────────┬───────────────┘  └───────────────┬───────────────┘  └────────────┬─────────────┘
+                 │                                  │                               │
+                 │       dbt : `dbt source freshness` -> `dbt build --select staging`
+                 │       (Vues 1:1 autonomes · Parsing regex · Typage · Zéro JOIN · Zéro suppression)
+                 ▼                                  ▼                               ▼
+====================================================================================================
+                          2. SCHÉMA `staging` (Silver — Vues 1:1 dbt)
+====================================================================================================
+  ┌──────────────────────────────┐  ┌───────────────────────────────┐  ┌──────────────────────────┐
+  │ ops_stg_s3__ingested_files   │  │ stg_s3__activity_exports      │  │ stg_calendar__days       │
+  │ [VUE · suivi technique ops_] │  │ [VUE · nettoyage & étiquettes]│  │ [VUE · formatage dates]  │
+  │ • Parse window_days & dates  │  │ • Parse _file_name (7/15/30j) │  │ • day_of_month, month,   │
+  │ • Vérifie header CSV         │  │ • alice -> 12 (INT), valid=OK │  │   year, holiday_name     │
+  │ • Fichier B : status=rejected│  │ • bob   -> NULL, valid=KO     │  │   nettoyé (TRIM/NULLIF)  │
+  └──────────────┬───────────────┘  │   (negative_prompt_count)     │  └────────────┬─────────────┘
+                 │                  └───────┬───────────────┬───────┘               │
+                 │   dbt : `dbt build --select intermediate`                        │
+                 │   (Tri valides/rejets · Dédoublonnage · Enrichissement)          │
+                 │                          │ valid=KO      │ valid=OK              │
+                 ▼                          ▼               ▼                       ▼
+====================================================================================================
+                        3. SCHÉMA `intermediate` (Silver — Préparation SQL)
+====================================================================================================
+  ┌─────────────────────────────────────────┐  ┌───────────────────────────┐  ┌────────────────────┐
+  │ err_int_activity_exports_rejected       │  │ int_window_observations_  │  │ int_calendar_days  │
+  │ [VUE · QUARANTAINE `err_`]              │  │ deduplicated              │  │ [VUE · enrichie]   │
+  │ UNION ALL des 2 niveaux d'anomalies :   │  │ [INCRÉMENTAL delete+ins.] │  │ • season_name      │
+  │ • Fichier B (line=0, erreur UTF-8)      │  │ • WHERE is_valid_row=TRUE │  │ • is_working_day   │
+  │ • bob (line=3, negative_prompt_count)   │  │ • Garde dernier _loaded_at│  │   (hors WE/fériés) │
+  └─────────────────────────────────────────┘  │ • alice | 7j | total = 12 │  └─────────┬──────────┘
+       └──▶ Diagnostic & correction S3         └─────────────┬─────────────┘            │
+            (nouvel ETag => rechargé auto)                   │                          │
+                                                             ├──────────────┬───────────┘
+                                                             │              │
+                  ┌──────────────────────────────────────────┘              │
+                  │  PYTHON : `elt-solve` (Verrou pg_advisory_xact_lock)    │
+                  │  • Lit int_window_observations + int_calendar_days      │
+                  │  • Résout QP (`lsq_linear`) + MILP (`HiGHS`)            │
+                  │  • Audit WAP dans la transaction (ROLLBACK si écart > 2)│
+                  ▼                                                         │
+============================================================================│=======================
+                    4. SCHÉMA `solver` (Silver Python — Table auditée WAP)  │
+============================================================================│=======================
+  ┌─────────────────────────────────────────────────────────────────────┐   │
+  │ solver.daily_reconstructions  [TABLE · PK: (user_id, activity_date)]│   │
+  │ • alice : 2025-03-04..10 -> entiers journaliers (somme = 12,        │   │
+  │   0 les week-ends & fériés, continuous_estimate, is_stable)         │   │
+  └──────────────────────────────────┬──────────────────────────────────┘   │
+                                     │                                      │
+                                     │  dbt : `dbt build --select marts`    │
+                                     │  (Modélisation en étoile + tests `unique`, `not_null`,
+                                     │   `relationships` + 5 tests SQL singuliers métier)
+                                     ▼                                      ▼
+====================================================================================================
+                          5. SCHÉMA `marts` (Gold — Schéma en étoile BI)
+====================================================================================================
+  ┌──────────────────────────┐    ┌─────────────────────────────────────┐    ┌────────────────────┐
+  │ marts.dim_users [TABLE]  │    │ marts.fct_daily_user_activity       │    │ marts.dim_calendar │
+  │ • PK: user_id            │◀───│ [INCRÉMENTAL delete+insert]         │───▶│ [TABLE]            │
+  │ • first_seen / last_seen │ FK │ • PK: daily_activity_id (MD5)       │ FK │ • PK: calendar_date│
+  │ • observation_count      │    │ • estimated_activity (INT >= 0)     │    │ • is_working_day   │
+  │ (lit int_window_obs...)  │    │ • continuous_estimate, is_stable    │    │ • season_name      │
+  └──────────────────────────┘    │ • borné sur [first_seen, last_seen] │    │ • holiday_name     │
+                                  └──────────────────┬──────────────────┘    └────────────────────┘
+                                                     ▼
+                                     [BI / Analytics : Metabase, Power BI]
+                                        (Lecture seule sur `marts.*`)
 ```
 
 ---

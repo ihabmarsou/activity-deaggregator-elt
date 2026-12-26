@@ -15,52 +15,102 @@ Les exports SaaS reçus sur AWS S3 ne fournissent que des cumuls glissants (`pro
 * **Solveur mathématique & WAP** : `scipy` (`lsq_linear` + MILP HiGHS), `numpy` avec audit transactionnel **Write-Audit-Publish (WAP)**.
 * **Orchestration & CI/CD** : Apache Airflow (TaskFlow), Docker, GitHub Actions (`ruff`, `sqlfluff`, `pytest`, dbt Slim CI).
 
-### Flux de données (ELT — 5 schémas)
+### Flux de données détaillé (ELT — 5 schémas + exemple concret)
+
+Imaginons que deux fichiers arrivent sur S3 en parallèle de la synchro calendrier :
+* **Fichier A (`csv_7_2025-03-10.csv`)** : `alice, 12` *(valide)* et `bob, -5` *(invalide : compteur négatif)*.
+* **Fichier B (`csv_7_2025-03-11.csv`)** : fichier corrompu *(non décodable en UTF-8, 0 ligne extraite)*.
 
 ```text
-+-------------------------------------------------------------------------+
-|                ORCHESTRATEUR (Apache Airflow — Lundi-Vendredi 06h UTC)   |
-|  Planification, dépendances, retries, max_active_runs=1, alerting       |
-+------------------------------------+------------------------------------+
-                                     |
-       +-----------------------------+-----------------------------+
-       | 1. Extract & Load brut      | 2. Transform, Solve & Audit |
-       v                             v                             |
-+--------------------+    +----------------------------------------+------+
-| INGESTION (Python) |    | TRANSFORMATION (dbt SQL + Solveur Python)     |
-| S3 -> raw.*        |    |                                               |
-| Calendrier FR      |    | [staging] -> [intermediate] -> [solver WAP] |
-| Idempotence ETag,  |    |                                      |        |
-| _loaded_at         |    |                                      v        |
-+---------+----------+    |                                  [marts]      |
-          |               +------------------+----------------------------+
-          v                                  ^                     |
-+--------------------------------------------+---------------------+------+
-| DATA WAREHOUSE (PostgreSQL / Neon — 5 schémas)                          |
-| raw.*  |  staging.* (vues)  |  intermediate.*  |  solver.*  |  marts.*  |
-+------------------------------------------------------------------+------+
-                                                                   |
-                                                                   v
-                                                        +-----------------+
-                                                        | BI / Analytics  |
-                                                        | (lecture marts) |
-                                                        +-----------------+
+====================================================================================================
+                                    0. SOURCES EXTERNES
+====================================================================================================
+  [AWS S3 — Exports CSV irréguliers]                           [Librairie Python `holidays`]
+   • Fichier A : csv_7_2025-03-10.csv                           • Jours calendaires & fériés FR
+       - ligne 2 : alice, 12   (valide)                           du 2024-01-01 au 31/12 année N
+       - ligne 3 : bob, -5     (invalide : négatif)
+   • Fichier B : csv_7_2025-03-11.csv (corrompu UTF-8, 0 ligne)
+                     │                                                       │
+                     │  PYTHON : `elt-ingest init-raw` & `extract-load`      │
+                     │  (Pagination S3 · Retries · Idempotence ETag · _loaded_at · zéro filtrage)
+                     ▼                                                       ▼
+====================================================================================================
+                         1. SCHÉMA `raw` (Bronze — Tables brutes PostgreSQL)
+====================================================================================================
+  ┌──────────────────────────────┐  ┌───────────────────────────────┐  ┌──────────────────────────┐
+  │ raw.ops_ingested_files       │  │ raw.s3_activity_exports       │  │ raw.calendar             │
+  │ [TABLE · 1 ligne = 1 FICHIER]│  │ [TABLE · 1 ligne = 1 LIGNE]   │  │ [TABLE · 1 ligne = 1 JOUR│
+  │ PK: (source_uri, source_etag)│  │ Valeurs en TEXT (jamais crash)│  │ PK: calendar_date        │
+  │ • Fichier A : loaded (2 lig) │  │ • alice | "12" | _file_name   │  │ • 2025-01-01 | férié=OK  │
+  │ • Fichier B : rejected (UTF8)│  │ • bob   | "-5" | _file_name   │  │ • 2025-03-10 | férié=NON │
+  └──────────────┬───────────────┘  └───────────────┬───────────────┘  └────────────┬─────────────┘
+                 │                                  │                               │
+                 │       dbt : `dbt source freshness` -> `dbt build --select staging`
+                 │       (Vues 1:1 autonomes · Parsing regex · Typage · Zéro JOIN · Zéro suppression)
+                 ▼                                  ▼                               ▼
+====================================================================================================
+                          2. SCHÉMA `staging` (Silver — Vues 1:1 dbt)
+====================================================================================================
+  ┌──────────────────────────────┐  ┌───────────────────────────────┐  ┌──────────────────────────┐
+  │ ops_stg_s3__ingested_files   │  │ stg_s3__activity_exports      │  │ stg_calendar__days       │
+  │ [VUE · suivi technique ops_] │  │ [VUE · nettoyage & étiquettes]│  │ [VUE · formatage dates]  │
+  │ • Parse window_days & dates  │  │ • Parse _file_name (7/15/30j) │  │ • day_of_month, month,   │
+  │ • Vérifie header CSV         │  │ • alice -> 12 (INT), valid=OK │  │   year, holiday_name     │
+  │ • Fichier B : status=rejected│  │ • bob   -> NULL, valid=KO     │  │   nettoyé (TRIM/NULLIF)  │
+  └──────────────┬───────────────┘  │   (negative_prompt_count)     │  └────────────┬─────────────┘
+                 │                  └───────┬───────────────┬───────┘               │
+                 │   dbt : `dbt build --select intermediate`                        │
+                 │   (Tri valides/rejets · Dédoublonnage · Enrichissement)          │
+                 │                          │ valid=KO      │ valid=OK              │
+                 ▼                          ▼               ▼                       ▼
+====================================================================================================
+                        3. SCHÉMA `intermediate` (Silver — Préparation SQL)
+====================================================================================================
+  ┌─────────────────────────────────────────┐  ┌───────────────────────────┐  ┌────────────────────┐
+  │ err_int_activity_exports_rejected       │  │ int_window_observations_  │  │ int_calendar_days  │
+  │ [VUE · QUARANTAINE `err_`]              │  │ deduplicated              │  │ [VUE · enrichie]   │
+  │ UNION ALL des 2 niveaux d'anomalies :   │  │ [INCRÉMENTAL delete+ins.] │  │ • season_name      │
+  │ • Fichier B (line=0, erreur UTF-8)      │  │ • WHERE is_valid_row=TRUE │  │ • is_working_day   │
+  │ • bob (line=3, negative_prompt_count)   │  │ • Garde dernier _loaded_at│  │   (hors WE/fériés) │
+  └─────────────────────────────────────────┘  │ • alice | 7j | total = 12 │  └─────────┬──────────┘
+       └──▶ Diagnostic & correction S3         └─────────────┬─────────────┘            │
+            (nouvel ETag => rechargé auto)                   │                          │
+                                                             ├──────────────┬───────────┘
+                                                             │              │
+                  ┌──────────────────────────────────────────┘              │
+                  │  PYTHON : `elt-solve` (Verrou pg_advisory_xact_lock)    │
+                  │  • Lit int_window_observations + int_calendar_days      │
+                  │  • Résout QP (`lsq_linear`) + MILP (`HiGHS`)            │
+                  │  • Audit WAP dans la transaction (ROLLBACK si écart > 2)│
+                  ▼                                                         │
+============================================================================│=======================
+                    4. SCHÉMA `solver` (Silver Python — Table auditée WAP)  │
+============================================================================│=======================
+  ┌─────────────────────────────────────────────────────────────────────┐   │
+  │ solver.daily_reconstructions  [TABLE · PK: (user_id, activity_date)]│   │
+  │ • alice : 2025-03-04..10 -> entiers journaliers (somme = 12,        │   │
+  │   0 les week-ends & fériés, continuous_estimate, is_stable)         │   │
+  └──────────────────────────────────┬──────────────────────────────────┘   │
+                                     │                                      │
+                                     │  dbt : `dbt build --select marts`    │
+                                     │  (Modélisation en étoile + tests `unique`, `not_null`,
+                                     │   `relationships` + 5 tests SQL singuliers métier)
+                                     ▼                                      ▼
+====================================================================================================
+                          5. SCHÉMA `marts` (Gold — Schéma en étoile BI)
+====================================================================================================
+  ┌──────────────────────────┐    ┌─────────────────────────────────────┐    ┌────────────────────┐
+  │ marts.dim_users [TABLE]  │    │ marts.fct_daily_user_activity       │    │ marts.dim_calendar │
+  │ • PK: user_id            │◀───│ [INCRÉMENTAL delete+insert]         │───▶│ [TABLE]            │
+  │ • first_seen / last_seen │ FK │ • PK: daily_activity_id (MD5)       │ FK │ • PK: calendar_date│
+  │ • observation_count      │    │ • estimated_activity (INT >= 0)     │    │ • is_working_day   │
+  │ (lit int_window_obs...)  │    │ • continuous_estimate, is_stable    │    │ • season_name      │
+  └──────────────────────────┘    │ • borné sur [first_seen, last_seen] │    │ • holiday_name     │
+                                  └──────────────────┬──────────────────┘    └────────────────────┘
+                                                     ▼
+                                     [BI / Analytics : Metabase, Power BI]
+                                        (Lecture seule sur `marts.*`)
 ```
-
-### Exemple concret de trajet (Données valides vs Quarantaine `ops_` / `err_`)
-
-Imaginons que deux fichiers arrivent aujourd'hui sur S3 :
-* **Fichier A (`csv_7_2025-03-10.csv`)** : `alice, 12` *(valide)* et `bob, -5` *(invalide : compteur négatif)*.
-* **Fichier B (`csv_7_2025-03-11.csv`)** : fichier corrompu (non décodable en UTF-8, **0 ligne** extraite).
-
-Voici comment les briques traitent ces deux fichiers sans perdre de données ni bloquer `alice` :
-1. **`raw.ops_ingested_files`** *(1 ligne par fichier)* : enregistre le Fichier A (`status='loaded'`, `rows_loaded=2`) et le Fichier B (`status='rejected'`, `error_reason='non décodable en UTF-8'`).
-2. **`raw.s3_activity_exports`** *(1 ligne par ligne CSV)* : reçoit `alice, 12` et `bob, -5` bruts en `TEXT` (le Fichier B n'y figure pas car il est illisible).
-3. **`staging.ops_stg_s3__ingested_files`** : parse les métadonnées des fichiers et vérifie les colonnes de l'en-tête (`has_required_columns`).
-4. **`staging.stg_s3__activity_exports`** : nettoie et étiquette chaque ligne sans rien supprimer : `alice` reçoit `is_valid_row = TRUE` et `bob` reçoit `is_valid_row = FALSE` (`rejection_reason = 'negative_prompt_count'`).
-5. **`intermediate` (le tri)** :
-   * **`int_window_observations_deduplicated`** ne retient que `is_valid_row = TRUE` → **`alice (12)`** part vers **`solver.daily_reconstructions`** puis **`marts.fct_daily_user_activity`**.
-   * **`err_int_activity_exports_rejected`** (quarantaine) regroupe les deux anomalies : le **Fichier B** entier (via `ops_stg_s3__ingested_files`) et la ligne de **`bob`** (via `stg_s3__activity_exports`).
 
 ---
 

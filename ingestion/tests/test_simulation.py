@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
+from ingestion.src.connectors.s3_exports import S3ExportSource
+from ingestion.src.loaders.postgres_raw import ingest_exports
 from ingestion.src.simulation.feeder import (
     SimulationPaths,
     clean_s3_simulation,
     run_daily_simulation_feeder,
 )
-from ingestion.tests.fakes import FakeS3
+from ingestion.src.utils.exceptions import IngestionError
+from ingestion.tests.fakes import FakeRawPostgres, FakeS3
 
 USERS = ["user_1", "user_2"]
 
@@ -71,3 +76,41 @@ def test_clean_can_preserve_ground_truth(settings):
     run_daily_simulation_feeder(settings, date(2025, 3, 14), USERS, s3=s3)
     clean_s3_simulation(settings, clean_truth=False, s3=s3)
     assert s3.keys("sim/") == ["sim/ground_truth.csv"]
+
+
+def test_bootstrap_injects_controlled_errors_for_quarantine(settings):
+    s3 = FakeS3()
+    run_daily_simulation_feeder(settings, date(2025, 3, 14), USERS, s3=s3)
+
+    db = FakeRawPostgres()
+    source = S3ExportSource(s3, settings.s3_bucket_name, "sim/raw/")
+    report = ingest_exports(db, source)
+
+    # 1 fichier corrompu non UTF-8 rejeté + lignes valides + quelques lignes en erreur
+    assert report.files_rejected == 1
+    assert report.files_loaded > 5
+    bad_rows = [
+        (r["user_id_raw"], r["prompt_count_raw"])
+        for r in db.raw_exports
+        if r["user_id_raw"] in {"user_err_neg", "user_err_nan", ""}
+    ]
+    assert ("user_err_neg", "-5") in bad_rows
+    assert ("user_err_nan", "abc") in bad_rows
+    assert ("", "12") in bad_rows
+    # Les utilisateurs simulés restent 100% intacts (aucune valeur négative)
+    assert all(
+        int(r["prompt_count_raw"]) >= 0 for r in db.raw_exports if r["user_id_raw"] in set(USERS)
+    )
+
+
+def test_clean_s3_raises_when_s3_returns_delete_errors(settings):
+    class _ReadOnlyDeleteS3(FakeS3):
+        def delete_objects(self, Bucket, Delete):  # noqa: N803
+            return {
+                "Errors": [{"Key": "sim/state.json", "Code": "AccessDenied", "Message": "Denied"}]
+            }
+
+    s3 = _ReadOnlyDeleteS3()
+    s3.put_object("bucket", "sim/state.json", b"{}")
+    with pytest.raises(IngestionError, match="AccessDenied"):
+        clean_s3_simulation(settings, s3=s3)
